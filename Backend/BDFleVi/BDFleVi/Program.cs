@@ -1,3 +1,18 @@
+using System.Text.Json.Serialization;
+using BDFleVi.Application.Abstractions.Parsing;
+using BDFleVi.Application.Abstractions.Preprocessing;
+using BDFleVi.Application.Abstractions.Repositories;
+using BDFleVi.Application.Abstractions.Services;
+using BDFleVi.Application.Abstractions.Storage;
+using BDFleVi.Application.Abstractions.Validation;
+using BDFleVi.Application.Abstractions.Visualization;
+using BDFleVi.Application.Parsing;
+using BDFleVi.Application.Preprocessing;
+using BDFleVi.Application.Services;
+using BDFleVi.Application.Validation;
+using BDFleVi.Application.Visualization;
+using BDFleVi.Infrastructure.Persistence;
+using BDFleVi.Infrastructure.Storage;
 using BDFleVi.Options;
 using Microsoft.Extensions.Options;
 using MongoDB.Driver;
@@ -6,7 +21,12 @@ var builder = WebApplication.CreateBuilder(args);
 
 const string frontendCorsPolicy = "Frontend";
 
-builder.Services.AddControllers();
+builder.Services
+    .AddControllers()
+    .AddJsonOptions(options =>
+    {
+        options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
+    });
 builder.Services.AddOpenApi();
 
 builder.Services.Configure<MongoDbOptions>(
@@ -36,6 +56,26 @@ builder.Services.AddScoped(serviceProvider =>
 
     return client.GetDatabase(options.DatabaseName);
 });
+builder.Services.AddScoped<IDatasetRepository, MongoDatasetRepository>();
+builder.Services.AddScoped<IDatasetStorage, FileSystemDatasetStorage>();
+builder.Services.AddScoped<IDatasetValidator, DatasetValidator>();
+builder.Services.AddScoped<IDatasetParser, CsvDatasetParser>();
+builder.Services.AddScoped<IDatasetParser, JsonDatasetParser>();
+builder.Services.AddScoped<IDatasetParserFactory, DatasetParserFactory>();
+builder.Services.AddScoped<IDatasetUploadService, DatasetUploadService>();
+builder.Services.AddScoped<IUploadStrategy, DatasetUploadService>();
+builder.Services.AddScoped<IDatasetQueryService, DatasetQueryService>();
+builder.Services.AddScoped<IVisualizationService, VisualizationService>();
+builder.Services.AddScoped<IFilteringService, FilteringService>();
+builder.Services.AddScoped<INullHandlingStrategy, DropNullHandlingStrategy>();
+builder.Services.AddScoped<INullHandlingStrategy, FillWithMeanNullHandlingStrategy>();
+builder.Services.AddScoped<INullHandlingStrategy, InterpolateNullHandlingStrategy>();
+builder.Services.AddScoped<INormalizationStrategy, NoNormalizationStrategy>();
+builder.Services.AddScoped<INormalizationStrategy, MinMaxNormalizationStrategy>();
+builder.Services.AddScoped<INormalizationStrategy, ZScoreNormalizationStrategy>();
+builder.Services.AddScoped<IBinnedAggregationStrategy, BinnedAggregationStrategy>();
+builder.Services.AddScoped<IPreprocessingPipeline, PreprocessingPipeline>();
+builder.Services.AddScoped<IEChartsPayloadMapper, EChartsPayloadMapper>();
 
 var allowedOrigins = builder.Configuration
     .GetSection("Cors:AllowedOrigins")

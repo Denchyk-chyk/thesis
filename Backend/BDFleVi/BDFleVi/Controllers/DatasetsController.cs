@@ -1,0 +1,138 @@
+using BDFleVi.Application.Abstractions.Repositories;
+using BDFleVi.Application.Abstractions.Services;
+using BDFleVi.Application.Contracts.Datasets;
+using BDFleVi.Application.Contracts.Preprocessing;
+using BDFleVi.Domain.Datasets;
+using Microsoft.AspNetCore.Mvc;
+
+namespace BDFleVi.Controllers;
+
+[ApiController]
+[Route("api/datasets")]
+public sealed class DatasetsController : ControllerBase
+{
+    private const string UserHeaderName = "X-User-Id";
+    private const string DemoUserId = "demo-user";
+
+    private readonly IDatasetUploadService uploadService;
+    private readonly IDatasetQueryService queryService;
+    private readonly IVisualizationService visualizationService;
+    private readonly IDatasetRepository datasetRepository;
+
+    public DatasetsController(
+        IDatasetUploadService uploadService,
+        IDatasetQueryService queryService,
+        IVisualizationService visualizationService,
+        IDatasetRepository datasetRepository)
+    {
+        this.uploadService = uploadService;
+        this.queryService = queryService;
+        this.visualizationService = visualizationService;
+        this.datasetRepository = datasetRepository;
+    }
+
+    [HttpPost]
+    [Consumes("multipart/form-data")]
+    public async Task<ActionResult<DatasetUploadResult>> Upload(
+        [FromForm] DatasetUploadForm form,
+        CancellationToken cancellationToken)
+    {
+        if (form.File is null || form.File.Length == 0)
+        {
+            return BadRequest("Dataset file is required.");
+        }
+
+        var ownerId = GetOwnerId();
+        var format = form.Format ?? DetectFormat(form.File.FileName);
+
+        await using var stream = form.File.OpenReadStream();
+        var result = await uploadService.UploadAsync(
+            new DatasetUploadRequest(
+                ownerId,
+                form.File.FileName,
+                form.File.ContentType,
+                format,
+                stream),
+            cancellationToken);
+
+        return CreatedAtAction(nameof(GetById), new { datasetId = result.DatasetId }, result);
+    }
+
+    [HttpGet]
+    public async Task<ActionResult<IReadOnlyCollection<DatasetSummaryDto>>> List(CancellationToken cancellationToken)
+    {
+        var result = await queryService.ListByOwnerAsync(GetOwnerId(), cancellationToken);
+        return Ok(result);
+    }
+
+    [HttpGet("{datasetId}")]
+    public async Task<ActionResult<DatasetSummaryDto>> GetById(
+        string datasetId,
+        CancellationToken cancellationToken)
+    {
+        var metadata = await datasetRepository.GetMetadataAsync(datasetId, cancellationToken);
+        if (metadata is null)
+        {
+            return NotFound();
+        }
+
+        if (!IsOwnedByCurrentUser(metadata))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var result = await queryService.GetAsync(datasetId, cancellationToken);
+        return result is null ? NotFound() : Ok(result);
+    }
+
+    [HttpPost("{datasetId}/visualize")]
+    public async Task<IActionResult> Visualize(
+        string datasetId,
+        [FromBody] PreprocessingOptionsDto options,
+        CancellationToken cancellationToken)
+    {
+        var metadata = await datasetRepository.GetMetadataAsync(datasetId, cancellationToken);
+        if (metadata is null)
+        {
+            return NotFound();
+        }
+
+        if (!IsOwnedByCurrentUser(metadata))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var payload = await visualizationService.BuildPayloadAsync(datasetId, options, cancellationToken);
+        return Ok(payload);
+    }
+
+    private string GetOwnerId()
+    {
+        return Request.Headers.TryGetValue(UserHeaderName, out var value) && !string.IsNullOrWhiteSpace(value)
+            ? value.ToString()
+            : DemoUserId;
+    }
+
+    private bool IsOwnedByCurrentUser(DatasetMetadata metadata)
+    {
+        return string.Equals(metadata.OwnerId, GetOwnerId(), StringComparison.Ordinal);
+    }
+
+    private static DatasetFileFormat DetectFormat(string fileName)
+    {
+        var extension = Path.GetExtension(fileName);
+        return extension.ToLowerInvariant() switch
+        {
+            ".csv" => DatasetFileFormat.Csv,
+            ".json" => DatasetFileFormat.Json,
+            _ => throw new InvalidOperationException("Only CSV and JSON datasets are supported.")
+        };
+    }
+
+    public sealed class DatasetUploadForm
+    {
+        public IFormFile? File { get; set; }
+
+        public DatasetFileFormat? Format { get; set; }
+    }
+}
