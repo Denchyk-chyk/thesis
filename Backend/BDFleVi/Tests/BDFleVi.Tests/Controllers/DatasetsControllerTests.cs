@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using BDFleVi.Application.Abstractions.Repositories;
 using BDFleVi.Application.Abstractions.Services;
 using BDFleVi.Application.Contracts.Datasets;
@@ -29,7 +30,7 @@ public sealed class DatasetsControllerTests
     }
 
     [Fact]
-    public async Task List_UsesUserHeaderAsOwnerScope()
+    public async Task List_UsesAuthenticatedUserClaimAsOwnerScope()
     {
         var repository = new FakeDatasetRepository(ownerId: "owner-1");
         var controller = CreateController(repository, requestUserId: "owner-1");
@@ -60,7 +61,10 @@ public sealed class DatasetsControllerTests
         {
             HttpContext = new DefaultHttpContext()
         };
-        controller.Request.Headers["X-User-Id"] = requestUserId;
+        controller.ControllerContext.HttpContext.User = new ClaimsPrincipal(
+            new ClaimsIdentity(
+                [new Claim(ClaimTypes.NameIdentifier, requestUserId)],
+                authenticationType: "TestAuth"));
 
         return controller;
     }

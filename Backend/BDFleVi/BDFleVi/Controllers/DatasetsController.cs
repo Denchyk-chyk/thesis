@@ -1,20 +1,20 @@
+using System.Security.Claims;
 using BDFleVi.Application.Abstractions.Repositories;
 using BDFleVi.Application.Abstractions.Services;
 using BDFleVi.Application.Contracts.Datasets;
 using BDFleVi.Application.Contracts.Preprocessing;
 using BDFleVi.Application.Errors;
 using BDFleVi.Domain.Datasets;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace BDFleVi.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/datasets")]
 public sealed class DatasetsController : ControllerBase
 {
-    private const string UserHeaderName = "X-User-Id";
-    private const string DemoUserId = "demo-user";
-
     private readonly IDatasetUploadService uploadService;
     private readonly IDatasetQueryService queryService;
     private readonly IVisualizationService visualizationService;
@@ -119,9 +119,13 @@ public sealed class DatasetsController : ControllerBase
 
     private string GetOwnerId()
     {
-        return Request.Headers.TryGetValue(UserHeaderName, out var value) && !string.IsNullOrWhiteSpace(value)
-            ? value.ToString()
-            : DemoUserId;
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            throw ApiException.Forbidden("Authenticated user id claim is missing.");
+        }
+
+        return userId;
     }
 
     private bool IsOwnedByCurrentUser(DatasetMetadata metadata)

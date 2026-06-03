@@ -1,4 +1,8 @@
 using System.Text.Json.Serialization;
+using System.Text;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.IdentityModel.Tokens;
 using BDFleVi.Application.Abstractions.Parsing;
 using BDFleVi.Application.Abstractions.Preprocessing;
 using BDFleVi.Application.Abstractions.Repositories;
@@ -33,6 +37,35 @@ builder.Services.AddTransient<ApiExceptionHandlingMiddleware>();
 
 builder.Services.Configure<MongoDbOptions>(
     builder.Configuration.GetSection(MongoDbOptions.SectionName));
+builder.Services.Configure<JwtOptions>(
+    builder.Configuration.GetSection(JwtOptions.SectionName));
+
+var jwtOptions = builder.Configuration
+    .GetSection(JwtOptions.SectionName)
+    .Get<JwtOptions>() ?? new JwtOptions();
+
+if (string.IsNullOrWhiteSpace(jwtOptions.SigningKey))
+{
+    throw new InvalidOperationException("JWT signing key is not configured.");
+}
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = jwtOptions.Issuer,
+            ValidateAudience = true,
+            ValidAudience = jwtOptions.Audience,
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtOptions.SigningKey)),
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.FromMinutes(1)
+        };
+    });
+builder.Services.AddAuthorization();
 
 builder.Services.AddSingleton<IMongoClient>(serviceProvider =>
 {
@@ -59,8 +92,12 @@ builder.Services.AddScoped(serviceProvider =>
     return client.GetDatabase(options.DatabaseName);
 });
 builder.Services.AddScoped<IDatasetRepository, MongoDatasetRepository>();
+builder.Services.AddScoped<IUserRepository, MongoUserRepository>();
 builder.Services.AddScoped<IDatasetStorage, FileSystemDatasetStorage>();
 builder.Services.AddScoped<IDatasetValidator, DatasetValidator>();
+builder.Services.AddScoped<IPasswordHasher<BDFleVi.Domain.Users.ApplicationUser>, PasswordHasher<BDFleVi.Domain.Users.ApplicationUser>>();
+builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<IJwtTokenService, JwtTokenService>();
 builder.Services.AddScoped<IDatasetParser, CsvDatasetParser>();
 builder.Services.AddScoped<IDatasetParser, JsonDatasetParser>();
 builder.Services.AddScoped<IDatasetParserFactory, DatasetParserFactory>();
@@ -112,6 +149,7 @@ if (app.Environment.IsDevelopment())
 app.UseMiddleware<ApiExceptionHandlingMiddleware>();
 app.UseHttpsRedirection();
 app.UseCors(frontendCorsPolicy);
+app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
