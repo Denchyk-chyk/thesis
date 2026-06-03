@@ -53,4 +53,11 @@ public interface IDatasetRepository
     /// <param name="cancellationToken">Token used to cancel the operation.</param>
     /// <returns>Collection of dataset records.</returns>
     Task<IReadOnlyCollection<DatasetRecord>> GetRecordsAsync(string datasetId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Deletes dataset metadata and all parsed records for a dataset.
+    /// </summary>
+    /// <param name="datasetId">Unique dataset identifier.</param>
+    /// <param name="cancellationToken">Token used to cancel the operation.</param>
+    Task DeleteAsync(string datasetId, CancellationToken cancellationToken);
 }

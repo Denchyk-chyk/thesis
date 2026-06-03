@@ -6,6 +6,7 @@ public sealed record DatasetSummaryDto(
     string Id,
     string FileName,
     DatasetFileFormat Format,
+    string StorageKey,
     int RecordCount,
     IReadOnlyCollection<DatasetColumnDto> Columns,
     DatasetProcessingStatus Status,

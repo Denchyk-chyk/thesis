@@ -2,6 +2,7 @@ using BDFleVi.Application.Abstractions.Repositories;
 using BDFleVi.Application.Abstractions.Services;
 using BDFleVi.Application.Contracts.Datasets;
 using BDFleVi.Application.Contracts.Preprocessing;
+using BDFleVi.Application.Errors;
 using BDFleVi.Domain.Datasets;
 using Microsoft.AspNetCore.Mvc;
 
@@ -17,17 +18,20 @@ public sealed class DatasetsController : ControllerBase
     private readonly IDatasetUploadService uploadService;
     private readonly IDatasetQueryService queryService;
     private readonly IVisualizationService visualizationService;
+    private readonly IDatasetDeletionService deletionService;
     private readonly IDatasetRepository datasetRepository;
 
     public DatasetsController(
         IDatasetUploadService uploadService,
         IDatasetQueryService queryService,
         IVisualizationService visualizationService,
+        IDatasetDeletionService deletionService,
         IDatasetRepository datasetRepository)
     {
         this.uploadService = uploadService;
         this.queryService = queryService;
         this.visualizationService = visualizationService;
+        this.deletionService = deletionService;
         this.datasetRepository = datasetRepository;
     }
 
@@ -39,7 +43,7 @@ public sealed class DatasetsController : ControllerBase
     {
         if (form.File is null || form.File.Length == 0)
         {
-            return BadRequest("Dataset file is required.");
+            throw ApiException.Validation("Dataset file is required.");
         }
 
         var ownerId = GetOwnerId();
@@ -73,12 +77,12 @@ public sealed class DatasetsController : ControllerBase
         var metadata = await datasetRepository.GetMetadataAsync(datasetId, cancellationToken);
         if (metadata is null)
         {
-            return NotFound();
+            throw ApiException.NotFound("Dataset was not found.");
         }
 
         if (!IsOwnedByCurrentUser(metadata))
         {
-            return StatusCode(StatusCodes.Status403Forbidden);
+            throw ApiException.Forbidden("Dataset belongs to another user.");
         }
 
         var result = await queryService.GetAsync(datasetId, cancellationToken);
@@ -94,16 +98,23 @@ public sealed class DatasetsController : ControllerBase
         var metadata = await datasetRepository.GetMetadataAsync(datasetId, cancellationToken);
         if (metadata is null)
         {
-            return NotFound();
+            throw ApiException.NotFound("Dataset was not found.");
         }
 
         if (!IsOwnedByCurrentUser(metadata))
         {
-            return StatusCode(StatusCodes.Status403Forbidden);
+            throw ApiException.Forbidden("Dataset belongs to another user.");
         }
 
         var payload = await visualizationService.BuildPayloadAsync(datasetId, options, cancellationToken);
         return Ok(payload);
+    }
+
+    [HttpDelete("{datasetId}")]
+    public async Task<IActionResult> Delete(string datasetId, CancellationToken cancellationToken)
+    {
+        await deletionService.DeleteAsync(datasetId, GetOwnerId(), cancellationToken);
+        return NoContent();
     }
 
     private string GetOwnerId()
@@ -125,7 +136,7 @@ public sealed class DatasetsController : ControllerBase
         {
             ".csv" => DatasetFileFormat.Csv,
             ".json" => DatasetFileFormat.Json,
-            _ => throw new InvalidOperationException("Only CSV and JSON datasets are supported.")
+            _ => throw ApiException.UnsupportedFormat("Only CSV and JSON datasets are supported.")
         };
     }
 

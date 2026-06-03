@@ -7,8 +7,8 @@ namespace BDFleVi.Infrastructure.Persistence;
 
 public sealed class MongoDatasetRepository : IDatasetRepository
 {
-    private const string MetadataCollectionName = "dataset_metadata";
-    private const string RecordsCollectionName = "dataset_records";
+    public const string MetadataCollectionName = "dataset_metadata";
+    public const string RecordsCollectionName = "dataset_records";
 
     private readonly IMongoCollection<DatasetMetadataDocument> metadataCollection;
     private readonly IMongoCollection<DatasetRecordDocument> recordsCollection;
@@ -84,6 +84,12 @@ public sealed class MongoDatasetRepository : IDatasetRepository
         return documents.Select(document => document.ToDomain()).ToArray();
     }
 
+    public async Task DeleteAsync(string datasetId, CancellationToken cancellationToken)
+    {
+        await recordsCollection.DeleteManyAsync(record => record.DatasetId == datasetId, cancellationToken);
+        await metadataCollection.DeleteOneAsync(metadata => metadata.Id == datasetId, cancellationToken);
+    }
+
     private sealed class DatasetMetadataDocument
     {
         public string Id { get; set; } = string.Empty;
@@ -93,6 +99,8 @@ public sealed class MongoDatasetRepository : IDatasetRepository
         public string FileName { get; set; } = string.Empty;
 
         public DatasetFileFormat Format { get; set; }
+
+        public string StorageKey { get; set; } = string.Empty;
 
         public long SizeBytes { get; set; }
 
@@ -112,6 +120,7 @@ public sealed class MongoDatasetRepository : IDatasetRepository
                 OwnerId = metadata.OwnerId,
                 FileName = metadata.FileName,
                 Format = metadata.Format,
+                StorageKey = metadata.StorageKey,
                 SizeBytes = metadata.SizeBytes,
                 RecordCount = metadata.RecordCount,
                 Columns = metadata.Columns.Select(DatasetColumnDocument.FromDomain).ToList(),
@@ -127,6 +136,7 @@ public sealed class MongoDatasetRepository : IDatasetRepository
                 OwnerId,
                 FileName,
                 Format,
+                StorageKey,
                 SizeBytes,
                 RecordCount,
                 Columns.Select(column => column.ToDomain()).ToArray(),

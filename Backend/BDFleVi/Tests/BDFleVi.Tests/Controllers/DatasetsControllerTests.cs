@@ -3,6 +3,7 @@ using BDFleVi.Application.Abstractions.Services;
 using BDFleVi.Application.Contracts.Datasets;
 using BDFleVi.Application.Contracts.Preprocessing;
 using BDFleVi.Application.Contracts.Visualization;
+using BDFleVi.Application.Errors;
 using BDFleVi.Controllers;
 using BDFleVi.Domain.Datasets;
 using BDFleVi.Domain.Preprocessing;
@@ -18,13 +19,13 @@ public sealed class DatasetsControllerTests
     {
         var controller = CreateController(ownerId: "owner-1", requestUserId: "owner-2");
 
-        var result = await controller.Visualize(
+        var exception = await Assert.ThrowsAsync<ApiException>(() => controller.Visualize(
             "dataset-1",
             new PreprocessingOptionsDto(NullHandlingMode.Drop, NormalizationMode.None, 1, "day", "value", []),
-            CancellationToken.None);
+            CancellationToken.None));
 
-        var statusCodeResult = Assert.IsType<StatusCodeResult>(result);
-        Assert.Equal(StatusCodes.Status403Forbidden, statusCodeResult.StatusCode);
+        Assert.Equal(ApiErrorCode.Forbidden, exception.Code);
+        Assert.Equal(403, exception.StatusCode);
     }
 
     [Fact]
@@ -52,6 +53,7 @@ public sealed class DatasetsControllerTests
             new FakeDatasetUploadService(),
             queryService,
             new FakeVisualizationService(),
+            new FakeDatasetDeletionService(),
             repository);
 
         controller.ControllerContext = new ControllerContext
@@ -74,6 +76,7 @@ public sealed class DatasetsControllerTests
                 ownerId,
                 "sample.csv",
                 DatasetFileFormat.Csv,
+                "dataset-1.csv",
                 100,
                 1,
                 [new DatasetColumn("value", DatasetColumnType.Number, false)],
@@ -121,6 +124,11 @@ public sealed class DatasetsControllerTests
         {
             throw new NotSupportedException();
         }
+
+        public Task DeleteAsync(string datasetId, CancellationToken cancellationToken)
+        {
+            throw new NotSupportedException();
+        }
     }
 
     private sealed class FakeDatasetQueryService : IDatasetQueryService
@@ -141,6 +149,7 @@ public sealed class DatasetsControllerTests
                     metadata.Id,
                     metadata.FileName,
                     metadata.Format,
+                    metadata.StorageKey,
                     metadata.RecordCount,
                     [new DatasetColumnDto("value", DatasetColumnType.Number, false)],
                     metadata.Status,
@@ -157,6 +166,7 @@ public sealed class DatasetsControllerTests
                     dataset.Id,
                     dataset.FileName,
                     dataset.Format,
+                    dataset.StorageKey,
                     dataset.RecordCount,
                     [new DatasetColumnDto("value", DatasetColumnType.Number, false)],
                     dataset.Status,
@@ -187,6 +197,14 @@ public sealed class DatasetsControllerTests
                 ["1"],
                 [new ChartSeriesDto("value", "line", [10])],
                 new VisualizationMetadataDto(1, 1, 1, DateTimeOffset.UtcNow)));
+        }
+    }
+
+    private sealed class FakeDatasetDeletionService : IDatasetDeletionService
+    {
+        public Task DeleteAsync(string datasetId, string ownerId, CancellationToken cancellationToken)
+        {
+            throw new NotSupportedException();
         }
     }
 }

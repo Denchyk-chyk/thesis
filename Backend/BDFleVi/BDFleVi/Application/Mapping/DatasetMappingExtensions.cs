@@ -16,6 +16,7 @@ public static class DatasetMappingExtensions
             metadata.Id,
             metadata.FileName,
             metadata.Format,
+            metadata.StorageKey,
             metadata.RecordCount,
             metadata.Columns.Select(column => column.ToDto()).ToArray(),
             metadata.Status,

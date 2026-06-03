@@ -5,6 +5,7 @@ public sealed record DatasetMetadata(
     string OwnerId,
     string FileName,
     DatasetFileFormat Format,
+    string StorageKey,
     long SizeBytes,
     int RecordCount,
     IReadOnlyCollection<DatasetColumn> Columns,

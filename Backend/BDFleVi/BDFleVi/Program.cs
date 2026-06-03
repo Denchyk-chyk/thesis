@@ -11,6 +11,7 @@ using BDFleVi.Application.Preprocessing;
 using BDFleVi.Application.Services;
 using BDFleVi.Application.Validation;
 using BDFleVi.Application.Visualization;
+using BDFleVi.Infrastructure.Errors;
 using BDFleVi.Infrastructure.Persistence;
 using BDFleVi.Infrastructure.Storage;
 using BDFleVi.Options;
@@ -28,6 +29,7 @@ builder.Services
         options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
     });
 builder.Services.AddOpenApi();
+builder.Services.AddTransient<ApiExceptionHandlingMiddleware>();
 
 builder.Services.Configure<MongoDbOptions>(
     builder.Configuration.GetSection(MongoDbOptions.SectionName));
@@ -65,6 +67,7 @@ builder.Services.AddScoped<IDatasetParserFactory, DatasetParserFactory>();
 builder.Services.AddScoped<IDatasetUploadService, DatasetUploadService>();
 builder.Services.AddScoped<IUploadStrategy, DatasetUploadService>();
 builder.Services.AddScoped<IDatasetQueryService, DatasetQueryService>();
+builder.Services.AddScoped<IDatasetDeletionService, DatasetDeletionService>();
 builder.Services.AddScoped<IVisualizationService, VisualizationService>();
 builder.Services.AddScoped<IFilteringService, FilteringService>();
 builder.Services.AddScoped<INullHandlingStrategy, DropNullHandlingStrategy>();
@@ -76,6 +79,7 @@ builder.Services.AddScoped<INormalizationStrategy, ZScoreNormalizationStrategy>(
 builder.Services.AddScoped<IBinnedAggregationStrategy, BinnedAggregationStrategy>();
 builder.Services.AddScoped<IPreprocessingPipeline, PreprocessingPipeline>();
 builder.Services.AddScoped<IEChartsPayloadMapper, EChartsPayloadMapper>();
+builder.Services.AddScoped<IMongoDbInitializer, MongoDbInitializer>();
 
 var allowedOrigins = builder.Configuration
     .GetSection("Cors:AllowedOrigins")
@@ -94,11 +98,18 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
+using (var scope = app.Services.CreateScope())
+{
+    var initializer = scope.ServiceProvider.GetRequiredService<IMongoDbInitializer>();
+    await initializer.InitializeAsync(CancellationToken.None);
+}
+
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
 }
 
+app.UseMiddleware<ApiExceptionHandlingMiddleware>();
 app.UseHttpsRedirection();
 app.UseCors(frontendCorsPolicy);
 app.UseAuthorization();

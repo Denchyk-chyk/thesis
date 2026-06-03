@@ -45,13 +45,14 @@ public sealed class DatasetUploadService : IDatasetUploadService, IUploadStrateg
             .ToArray();
 
         bufferedContent.Position = 0;
-        await storage.SaveAsync(datasetId, request.FileName, bufferedContent, cancellationToken);
+        var storageKey = await storage.SaveAsync(datasetId, request.FileName, bufferedContent, cancellationToken);
 
         var metadata = new DatasetMetadata(
             datasetId,
             request.OwnerId,
             request.FileName,
             request.Format,
+            storageKey,
             bufferedContent.Length,
             records.Length,
             parsedDataset.Columns,
