@@ -48,6 +48,10 @@ public sealed class ApiExceptionHandlingMiddleware : IMiddleware
                 "Operation is not supported.",
                 exception.Message);
         }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            logger.LogDebug("Request was canceled by the client.");
+        }
         catch (Exception exception)
         {
             logger.LogError(exception, "Unhandled API exception.");
@@ -74,7 +78,7 @@ public sealed class ApiExceptionHandlingMiddleware : IMiddleware
     {
         if (context.Response.HasStarted)
         {
-            throw new InvalidOperationException("Cannot write error response because response has already started.");
+            return;
         }
 
         context.Response.Clear();

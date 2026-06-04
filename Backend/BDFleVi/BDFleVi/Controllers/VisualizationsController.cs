@@ -65,11 +65,18 @@ public sealed class VisualizationsController : ControllerBase
         Response.Headers.CacheControl = "no-cache";
         Response.Headers.XContentTypeOptions = "nosniff";
 
-        await foreach (var streamEvent in visualizationJobService.StreamAsync(jobId, GetOwnerId(), cancellationToken))
+        try
         {
-            await JsonSerializer.SerializeAsync(Response.Body, streamEvent, StreamJsonOptions, cancellationToken);
-            await Response.WriteAsync("\n", cancellationToken);
-            await Response.Body.FlushAsync(cancellationToken);
+            await foreach (var streamEvent in visualizationJobService.StreamAsync(jobId, GetOwnerId(), cancellationToken))
+            {
+                await JsonSerializer.SerializeAsync(Response.Body, streamEvent, StreamJsonOptions, cancellationToken);
+                await Response.WriteAsync("\n", cancellationToken);
+                await Response.Body.FlushAsync(cancellationToken);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Client disconnected or canceled the stream. The job state is handled separately by the job service.
         }
     }
 

@@ -61,6 +61,27 @@ public sealed class ApiExceptionHandlingMiddlewareTests
         Assert.Equal("An unexpected server error occurred.", response.Detail);
     }
 
+    [Fact]
+    public async Task InvokeAsync_DoesNotWriteErrorForClientCancellation()
+    {
+        using var cancellationTokenSource = new CancellationTokenSource();
+        await cancellationTokenSource.CancelAsync();
+        var context = new DefaultHttpContext
+        {
+            RequestAborted = cancellationTokenSource.Token,
+            Response = { Body = new MemoryStream() }
+        };
+        var middleware = new ApiExceptionHandlingMiddleware(
+            NullLogger<ApiExceptionHandlingMiddleware>.Instance,
+            new FakeEnvironment());
+
+        await middleware.InvokeAsync(
+            context,
+            _ => throw new OperationCanceledException(cancellationTokenSource.Token));
+
+        Assert.Equal(0, context.Response.Body.Length);
+    }
+
     private sealed class FakeEnvironment : IWebHostEnvironment
     {
         public string EnvironmentName { get; set; } = Environments.Development;
