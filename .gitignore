@@ -1,0 +1,20 @@
+.vs/
+.vscode/
+
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.rsuser
+Backend/BDFleVi/BDFleVi/App_Data/
+
+# Node / React
+node_modules/
+dist/
+.vite/
+
+# Local environment overrides
+.env
+.env.*
+!.env.example
