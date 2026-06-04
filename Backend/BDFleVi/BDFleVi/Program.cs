@@ -92,6 +92,7 @@ builder.Services.AddScoped(serviceProvider =>
     return client.GetDatabase(options.DatabaseName);
 });
 builder.Services.AddScoped<IDatasetRepository, MongoDatasetRepository>();
+builder.Services.AddScoped<IVisualizationJobRepository, MongoVisualizationJobRepository>();
 builder.Services.AddScoped<IUserRepository, MongoUserRepository>();
 builder.Services.AddScoped<IDatasetStorage, FileSystemDatasetStorage>();
 builder.Services.AddScoped<IDatasetValidator, DatasetValidator>();
@@ -116,11 +117,17 @@ builder.Services.AddScoped<INormalizationStrategy, ZScoreNormalizationStrategy>(
 builder.Services.AddScoped<IBinnedAggregationStrategy, BinnedAggregationStrategy>();
 builder.Services.AddScoped<IPreprocessingPipeline, PreprocessingPipeline>();
 builder.Services.AddScoped<IEChartsPayloadMapper, EChartsPayloadMapper>();
+builder.Services.AddScoped<IVisualizationStreamProcessor, VisualizationStreamProcessor>();
+builder.Services.AddSingleton<IVisualizationJobService, PersistentVisualizationJobService>();
 builder.Services.AddScoped<IMongoDbInitializer, MongoDbInitializer>();
 
-var allowedOrigins = builder.Configuration
-    .GetSection("Cors:AllowedOrigins")
-    .Get<string[]>() ?? [];
+var configuredCorsOrigins = builder.Configuration
+    .GetSection(CorsPolicyOptions.SectionName)
+    .Get<CorsPolicyOptions>()?.AllowedOrigins;
+var allowedOrigins = CorsPolicyOptions.BuildAllowedOrigins(
+    configuredCorsOrigins,
+    builder.Environment.IsDevelopment())
+    .ToArray();
 
 builder.Services.AddCors(options =>
 {

@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using BDFleVi.Application.Abstractions.Repositories;
 using BDFleVi.Application.Abstractions.Services;
@@ -38,9 +39,14 @@ public sealed class DatasetsController : ControllerBase
     [HttpPost]
     [Consumes("multipart/form-data")]
     public async Task<ActionResult<DatasetUploadResult>> Upload(
-        [FromForm] DatasetUploadForm form,
+        [FromForm] DatasetUploadForm? form,
         CancellationToken cancellationToken)
     {
+        if (form is null)
+        {
+            throw ApiException.Validation("Dataset upload form is required.");
+        }
+
         if (form.File is null || form.File.Length == 0)
         {
             throw ApiException.Validation("Dataset file is required.");
@@ -56,7 +62,8 @@ public sealed class DatasetsController : ControllerBase
                 form.File.FileName,
                 form.File.ContentType,
                 format,
-                stream),
+                stream,
+                form.File.Length),
             cancellationToken);
 
         return CreatedAtAction(nameof(GetById), new { datasetId = result.DatasetId }, result);
@@ -92,9 +99,14 @@ public sealed class DatasetsController : ControllerBase
     [HttpPost("{datasetId}/visualize")]
     public async Task<IActionResult> Visualize(
         string datasetId,
-        [FromBody] PreprocessingOptionsDto options,
+        [FromBody] PreprocessingOptionsDto? options,
         CancellationToken cancellationToken)
     {
+        if (options is null)
+        {
+            throw ApiException.Validation("Visualization request body is required.");
+        }
+
         var metadata = await datasetRepository.GetMetadataAsync(datasetId, cancellationToken);
         if (metadata is null)
         {
@@ -146,6 +158,7 @@ public sealed class DatasetsController : ControllerBase
 
     public sealed class DatasetUploadForm
     {
+        [Required]
         public IFormFile? File { get; set; }
 
         public DatasetFileFormat? Format { get; set; }

@@ -73,6 +73,11 @@ public sealed class AuthService : IAuthService
 
     private static void ValidateRegisterRequest(RegisterRequest request)
     {
+        if (request is null)
+        {
+            throw ApiException.Validation("Registration request body is required.");
+        }
+
         if (string.IsNullOrWhiteSpace(request.Email) ||
             string.IsNullOrWhiteSpace(request.Password) ||
             string.IsNullOrWhiteSpace(request.DisplayName))
@@ -88,6 +93,11 @@ public sealed class AuthService : IAuthService
 
     private static void ValidateLoginRequest(LoginRequest request)
     {
+        if (request is null)
+        {
+            throw ApiException.Validation("Login request body is required.");
+        }
+
         if (string.IsNullOrWhiteSpace(request.Email) || string.IsNullOrWhiteSpace(request.Password))
         {
             throw ApiException.Validation("Email and password are required.");

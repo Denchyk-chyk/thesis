@@ -49,7 +49,8 @@ public sealed class DatasetValidator : IDatasetValidator
             throw ApiException.Validation("Dataset content must be readable.");
         }
 
-        if (request.Content.CanSeek && request.Content.Length > MaxUploadSizeBytes)
+        if (request.ContentLength > MaxUploadSizeBytes ||
+            request.Content.CanSeek && request.Content.Length > MaxUploadSizeBytes)
         {
             throw ApiException.Validation("Dataset file is too large for the MVP upload limit.");
         }

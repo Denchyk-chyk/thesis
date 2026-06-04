@@ -17,6 +17,8 @@ public sealed class MongoDbInitializer : IMongoDbInitializer
         await CreateMetadataIndexesAsync(cancellationToken);
         await CreateRecordIndexesAsync(cancellationToken);
         await CreateUserIndexesAsync(cancellationToken);
+        await CreateVisualizationJobIndexesAsync(cancellationToken);
+        await CreateVisualizationJobEventIndexesAsync(cancellationToken);
     }
 
     public static IReadOnlyCollection<CreateIndexModel<BsonDocument>> BuildMetadataIndexes()
@@ -51,6 +53,33 @@ public sealed class MongoDbInitializer : IMongoDbInitializer
         ];
     }
 
+    public static IReadOnlyCollection<CreateIndexModel<BsonDocument>> BuildVisualizationJobIndexes()
+    {
+        return
+        [
+            new CreateIndexModel<BsonDocument>(
+                Builders<BsonDocument>.IndexKeys
+                    .Ascending("OwnerId")
+                    .Descending("CreatedAt"),
+                new CreateIndexOptions { Name = "ix_visualization_jobs_owner_created" }),
+            new CreateIndexModel<BsonDocument>(
+                Builders<BsonDocument>.IndexKeys.Ascending("DatasetId"),
+                new CreateIndexOptions { Name = "ix_visualization_jobs_dataset" })
+        ];
+    }
+
+    public static IReadOnlyCollection<CreateIndexModel<BsonDocument>> BuildVisualizationJobEventIndexes()
+    {
+        return
+        [
+            new CreateIndexModel<BsonDocument>(
+                Builders<BsonDocument>.IndexKeys
+                    .Ascending("JobId")
+                    .Ascending("Sequence"),
+                new CreateIndexOptions { Unique = true, Name = "ux_visualization_job_events_job_sequence" })
+        ];
+    }
+
     private async Task CreateMetadataIndexesAsync(CancellationToken cancellationToken)
     {
         var collection = database.GetCollection<BsonDocument>(MongoDatasetRepository.MetadataCollectionName);
@@ -68,6 +97,18 @@ public sealed class MongoDbInitializer : IMongoDbInitializer
     {
         var collection = database.GetCollection<BsonDocument>(MongoUserRepository.UsersCollectionName);
         await collection.Indexes.CreateManyAsync(BuildUserIndexes(), cancellationToken);
+    }
+
+    private async Task CreateVisualizationJobIndexesAsync(CancellationToken cancellationToken)
+    {
+        var collection = database.GetCollection<BsonDocument>(MongoVisualizationJobRepository.JobsCollectionName);
+        await collection.Indexes.CreateManyAsync(BuildVisualizationJobIndexes(), cancellationToken);
+    }
+
+    private async Task CreateVisualizationJobEventIndexesAsync(CancellationToken cancellationToken)
+    {
+        var collection = database.GetCollection<BsonDocument>(MongoVisualizationJobRepository.EventsCollectionName);
+        await collection.Indexes.CreateManyAsync(BuildVisualizationJobEventIndexes(), cancellationToken);
     }
 
     private static async Task DropLegacyIdIndexAsync(

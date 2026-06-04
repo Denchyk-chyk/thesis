@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using BDFleVi.Application.Abstractions.Parsing;
 using BDFleVi.Application.Contracts.Datasets;
 using BDFleVi.Domain.Datasets;
@@ -7,14 +8,87 @@ namespace BDFleVi.Application.Parsing;
 
 public sealed class CsvDatasetParser : IDatasetParser
 {
-    private const int MaxRecords = 100_000;
-
     public DatasetFileFormat Format => DatasetFileFormat.Csv;
+
+    public async Task<ParsedDatasetInspection> InspectAsync(Stream content, CancellationToken cancellationToken)
+    {
+        using var reader = new StreamReader(content, leaveOpen: true);
+        var headers = await ReadHeadersAsync(reader, cancellationToken);
+        var states = headers.ToDictionary(
+            header => header,
+            _ => new ColumnInferenceState(),
+            StringComparer.OrdinalIgnoreCase);
+
+        var recordCount = 0;
+        string? line;
+
+        while ((line = await reader.ReadLineAsync(cancellationToken)) is not null)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                continue;
+            }
+
+            var values = ParseLine(line);
+            ObserveRow(headers, values, states);
+            recordCount++;
+        }
+
+        var columns = headers
+            .Select(header => new DatasetColumn(header, states[header].GetColumnType(), states[header].HasMissingValues))
+            .ToArray();
+
+        return new ParsedDatasetInspection(columns, recordCount);
+    }
+
+    public async IAsyncEnumerable<DatasetRecord> ReadRecordsAsync(
+        string datasetId,
+        Stream content,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        using var reader = new StreamReader(content, leaveOpen: true);
+        var headers = await ReadHeadersAsync(reader, cancellationToken);
+        string? line;
+
+        while ((line = await reader.ReadLineAsync(cancellationToken)) is not null)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                continue;
+            }
+
+            var values = ParseLine(line);
+            var row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+
+            for (var index = 0; index < headers.Length; index++)
+            {
+                row[headers[index]] = index < values.Count ? ConvertValue(values[index]) : null;
+            }
+
+            yield return new DatasetRecord(datasetId, row);
+        }
+    }
 
     public async Task<ParsedDataset> ParseAsync(Stream content, CancellationToken cancellationToken)
     {
-        using var reader = new StreamReader(content, leaveOpen: true);
+        EnsureSeekable(content);
 
+        var inspection = await InspectAsync(content, cancellationToken);
+        content.Position = 0;
+
+        var records = new List<DatasetRecord>();
+        await foreach (var record in ReadRecordsAsync(string.Empty, content, cancellationToken))
+        {
+            records.Add(record);
+        }
+
+        return new ParsedDataset(inspection.Columns, records);
+    }
+
+    private static async Task<string[]> ReadHeadersAsync(
+        StreamReader reader,
+        CancellationToken cancellationToken)
+    {
         var headerLine = await reader.ReadLineAsync(cancellationToken);
         if (string.IsNullOrWhiteSpace(headerLine))
         {
@@ -27,76 +101,24 @@ public sealed class CsvDatasetParser : IDatasetParser
             throw new InvalidOperationException("CSV header contains empty column names.");
         }
 
-        var rows = new List<Dictionary<string, object?>>();
-        string? line;
-
-        while ((line = await reader.ReadLineAsync(cancellationToken)) is not null)
+        if (headers.Length != headers.Distinct(StringComparer.OrdinalIgnoreCase).Count())
         {
-            if (string.IsNullOrWhiteSpace(line))
-            {
-                continue;
-            }
-
-            if (rows.Count >= MaxRecords)
-            {
-                throw new InvalidOperationException("CSV file exceeds the MVP limit of 100000 records.");
-            }
-
-            var values = ParseLine(line);
-            var row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-
-            for (var index = 0; index < headers.Length; index++)
-            {
-                row[headers[index]] = index < values.Count ? ConvertValue(values[index]) : null;
-            }
-
-            rows.Add(row);
+            throw new InvalidOperationException("CSV header contains duplicate column names.");
         }
 
-        var datasetId = string.Empty;
-        var records = rows
-            .Select(row => new DatasetRecord(datasetId, row))
-            .ToArray();
-
-        return new ParsedDataset(InferColumns(headers, rows), records);
+        return headers;
     }
 
-    private static IReadOnlyCollection<DatasetColumn> InferColumns(
-        IReadOnlyCollection<string> headers,
-        IReadOnlyCollection<Dictionary<string, object?>> rows)
+    private static void ObserveRow(
+        IReadOnlyList<string> headers,
+        IReadOnlyList<string> values,
+        IReadOnlyDictionary<string, ColumnInferenceState> states)
     {
-        return headers
-            .Select(header => new DatasetColumn(
-                header,
-                InferColumnType(rows.Select(row => row.GetValueOrDefault(header))),
-                rows.Any(row => row.GetValueOrDefault(header) is null)))
-            .ToArray();
-    }
-
-    private static DatasetColumnType InferColumnType(IEnumerable<object?> values)
-    {
-        var nonNullValues = values.Where(value => value is not null).ToArray();
-        if (nonNullValues.Length == 0)
+        for (var index = 0; index < headers.Count; index++)
         {
-            return DatasetColumnType.Unknown;
+            var value = index < values.Count ? ConvertValue(values[index]) : null;
+            states[headers[index]].Observe(value);
         }
-
-        if (nonNullValues.All(value => value is double or decimal or int or long))
-        {
-            return DatasetColumnType.Number;
-        }
-
-        if (nonNullValues.All(value => value is bool))
-        {
-            return DatasetColumnType.Boolean;
-        }
-
-        if (nonNullValues.All(value => value is DateTimeOffset))
-        {
-            return DatasetColumnType.DateTime;
-        }
-
-        return DatasetColumnType.Text;
     }
 
     private static object? ConvertValue(string value)
@@ -123,6 +145,14 @@ public sealed class CsvDatasetParser : IDatasetParser
         }
 
         return trimmed;
+    }
+
+    private static void EnsureSeekable(Stream content)
+    {
+        if (!content.CanSeek)
+        {
+            throw new InvalidOperationException("In-memory parsing requires a seekable stream.");
+        }
     }
 
     private static IReadOnlyList<string> ParseLine(string line)
@@ -162,5 +192,54 @@ public sealed class CsvDatasetParser : IDatasetParser
 
         result.Add(current.ToString());
         return result;
+    }
+
+    private sealed class ColumnInferenceState
+    {
+        private bool hasNonNullValue;
+        private bool allNumbers = true;
+        private bool allBooleans = true;
+        private bool allDateTimes = true;
+
+        public bool HasMissingValues { get; private set; }
+
+        public void Observe(object? value)
+        {
+            if (value is null)
+            {
+                HasMissingValues = true;
+                return;
+            }
+
+            hasNonNullValue = true;
+            allNumbers &= value is double or decimal or int or long;
+            allBooleans &= value is bool;
+            allDateTimes &= value is DateTimeOffset;
+        }
+
+        public DatasetColumnType GetColumnType()
+        {
+            if (!hasNonNullValue)
+            {
+                return DatasetColumnType.Unknown;
+            }
+
+            if (allNumbers)
+            {
+                return DatasetColumnType.Number;
+            }
+
+            if (allBooleans)
+            {
+                return DatasetColumnType.Boolean;
+            }
+
+            if (allDateTimes)
+            {
+                return DatasetColumnType.DateTime;
+            }
+
+            return DatasetColumnType.Text;
+        }
     }
 }

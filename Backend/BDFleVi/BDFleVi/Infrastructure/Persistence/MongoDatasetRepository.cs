@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using BDFleVi.Application.Abstractions.Repositories;
 using BDFleVi.Domain.Datasets;
 using MongoDB.Bson;
@@ -62,8 +63,6 @@ public sealed class MongoDatasetRepository : IDatasetRepository
         IReadOnlyCollection<DatasetRecord> records,
         CancellationToken cancellationToken)
     {
-        await recordsCollection.DeleteManyAsync(record => record.DatasetId == datasetId, cancellationToken);
-
         if (records.Count == 0)
         {
             return;
@@ -79,9 +78,29 @@ public sealed class MongoDatasetRepository : IDatasetRepository
     {
         var documents = await recordsCollection
             .Find(record => record.DatasetId == datasetId)
+            .SortBy(record => record.Id)
             .ToListAsync(cancellationToken);
 
         return documents.Select(document => document.ToDomain()).ToArray();
+    }
+
+    public async IAsyncEnumerable<DatasetRecord> StreamRecordsAsync(
+        string datasetId,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        using var cursor = await recordsCollection
+            .Find(record => record.DatasetId == datasetId)
+            .SortBy(record => record.Id)
+            .ToCursorAsync(cancellationToken);
+
+        while (await cursor.MoveNextAsync(cancellationToken))
+        {
+            foreach (var document in cursor.Current)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return document.ToDomain();
+            }
+        }
     }
 
     public async Task DeleteAsync(string datasetId, CancellationToken cancellationToken)

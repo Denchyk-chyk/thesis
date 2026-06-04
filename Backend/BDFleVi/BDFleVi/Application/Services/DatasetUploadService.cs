@@ -11,6 +11,8 @@ namespace BDFleVi.Application.Services;
 
 public sealed class DatasetUploadService : IDatasetUploadService, IUploadStrategy
 {
+    private const int RecordInsertBatchSize = 1_000;
+
     private readonly IDatasetValidator validator;
     private readonly IDatasetParserFactory parserFactory;
     private readonly IDatasetRepository repository;
@@ -32,40 +34,75 @@ public sealed class DatasetUploadService : IDatasetUploadService, IUploadStrateg
     {
         await validator.ValidateUploadAsync(request, cancellationToken);
 
-        await using var bufferedContent = new MemoryStream();
-        await request.Content.CopyToAsync(bufferedContent, cancellationToken);
-        bufferedContent.Position = 0;
-
         var parser = parserFactory.Create(request.Format);
-        var parsedDataset = await parser.ParseAsync(bufferedContent, cancellationToken);
-
         var datasetId = Guid.NewGuid().ToString("N");
-        var records = parsedDataset.Records
-            .Select(record => new DatasetRecord(datasetId, record.Values))
-            .ToArray();
+        string? storageKey = null;
 
-        bufferedContent.Position = 0;
-        var storageKey = await storage.SaveAsync(datasetId, request.FileName, bufferedContent, cancellationToken);
+        try
+        {
+            storageKey = await storage.SaveAsync(datasetId, request.FileName, request.Content, cancellationToken);
 
-        var metadata = new DatasetMetadata(
-            datasetId,
-            request.OwnerId,
-            request.FileName,
-            request.Format,
-            storageKey,
-            bufferedContent.Length,
-            records.Length,
-            parsedDataset.Columns,
-            DatasetProcessingStatus.Ready,
-            DateTimeOffset.UtcNow);
+            await using var inspectionStream = await storage.OpenReadAsync(storageKey, cancellationToken);
+            var inspection = await parser.InspectAsync(inspectionStream, cancellationToken);
 
-        await repository.AddMetadataAsync(metadata, cancellationToken);
-        await repository.AddRecordsAsync(datasetId, records, cancellationToken);
+            var metadata = new DatasetMetadata(
+                datasetId,
+                request.OwnerId,
+                request.FileName,
+                request.Format,
+                storageKey,
+                inspectionStream.CanSeek ? inspectionStream.Length : 0,
+                inspection.RecordCount,
+                inspection.Columns,
+                DatasetProcessingStatus.Ready,
+                DateTimeOffset.UtcNow);
 
-        return new DatasetUploadResult(
-            datasetId,
-            metadata.FileName,
-            metadata.RecordCount,
-            metadata.Columns.Select(column => column.ToDto()).ToArray());
+            await repository.AddMetadataAsync(metadata, cancellationToken);
+
+            await using var recordsStream = await storage.OpenReadAsync(storageKey, cancellationToken);
+            await PersistRecordsAsync(parser, datasetId, recordsStream, cancellationToken);
+
+            return new DatasetUploadResult(
+                datasetId,
+                metadata.FileName,
+                metadata.RecordCount,
+                metadata.Columns.Select(column => column.ToDto()).ToArray());
+        }
+        catch
+        {
+            await repository.DeleteAsync(datasetId, CancellationToken.None);
+
+            if (storageKey is not null)
+            {
+                await storage.DeleteAsync(storageKey, CancellationToken.None);
+            }
+
+            throw;
+        }
+    }
+
+    private async Task PersistRecordsAsync(
+        IDatasetParser parser,
+        string datasetId,
+        Stream recordsStream,
+        CancellationToken cancellationToken)
+    {
+        var batch = new List<DatasetRecord>(RecordInsertBatchSize);
+
+        await foreach (var record in parser.ReadRecordsAsync(datasetId, recordsStream, cancellationToken))
+        {
+            batch.Add(record);
+
+            if (batch.Count == RecordInsertBatchSize)
+            {
+                await repository.AddRecordsAsync(datasetId, batch, cancellationToken);
+                batch.Clear();
+            }
+        }
+
+        if (batch.Count > 0)
+        {
+            await repository.AddRecordsAsync(datasetId, batch, cancellationToken);
+        }
     }
 }

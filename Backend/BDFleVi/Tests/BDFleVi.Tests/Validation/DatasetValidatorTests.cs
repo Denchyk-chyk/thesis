@@ -73,6 +73,24 @@ public sealed class DatasetValidatorTests
     }
 
     [Fact]
+    public async Task ValidateUploadAsync_RejectsOversizedNonSeekableContentWhenLengthIsKnown()
+    {
+        var request = new DatasetUploadRequest(
+            "user-1",
+            "sample.csv",
+            "text/csv",
+            DatasetFileFormat.Csv,
+            new NonSeekableStream(),
+            ContentLength: 26 * 1024 * 1024);
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() =>
+            validator.ValidateUploadAsync(request, CancellationToken.None));
+
+        AssertValidation(exception, "Dataset file is too large for the MVP upload limit.");
+    }
+
+
+    [Fact]
     public async Task ValidateUploadAsync_RejectsMismatchedFormatExtension()
     {
         var request = new DatasetUploadRequest(
@@ -334,5 +352,10 @@ public sealed class DatasetValidatorTests
         {
             throw new NotSupportedException();
         }
+    }
+
+    private sealed class NonSeekableStream : MemoryStream
+    {
+        public override bool CanSeek => false;
     }
 }

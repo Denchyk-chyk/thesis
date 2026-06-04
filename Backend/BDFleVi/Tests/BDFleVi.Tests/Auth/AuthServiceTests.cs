@@ -56,6 +56,22 @@ public sealed class AuthServiceTests
     }
 
     [Fact]
+    public async Task RegisterAsync_RejectsNullRequest()
+    {
+        var service = new AuthService(
+            new FakeUserRepository(),
+            new PasswordHasher<ApplicationUser>(),
+            new FakeJwtTokenService());
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() =>
+            service.RegisterAsync(null!, CancellationToken.None));
+
+        Assert.Equal(ApiErrorCode.ValidationFailed, exception.Code);
+        Assert.Equal(400, exception.StatusCode);
+        Assert.Equal("Registration request body is required.", exception.Message);
+    }
+
+    [Fact]
     public async Task LoginAsync_RejectsInvalidPassword()
     {
         var repository = new FakeUserRepository();
@@ -80,6 +96,22 @@ public sealed class AuthServiceTests
 
         Assert.Equal(ApiErrorCode.ValidationFailed, exception.Code);
         Assert.Equal(400, exception.StatusCode);
+    }
+
+    [Fact]
+    public async Task LoginAsync_RejectsNullRequest()
+    {
+        var service = new AuthService(
+            new FakeUserRepository(),
+            new PasswordHasher<ApplicationUser>(),
+            new FakeJwtTokenService());
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() =>
+            service.LoginAsync(null!, CancellationToken.None));
+
+        Assert.Equal(ApiErrorCode.ValidationFailed, exception.Code);
+        Assert.Equal(400, exception.StatusCode);
+        Assert.Equal("Login request body is required.", exception.Message);
     }
 
     [Fact]

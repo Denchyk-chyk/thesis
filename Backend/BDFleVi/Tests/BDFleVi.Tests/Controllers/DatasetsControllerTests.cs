@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Security.Claims;
 using BDFleVi.Application.Abstractions.Repositories;
 using BDFleVi.Application.Abstractions.Services;
@@ -27,6 +28,21 @@ public sealed class DatasetsControllerTests
 
         Assert.Equal(ApiErrorCode.Forbidden, exception.Code);
         Assert.Equal(403, exception.StatusCode);
+    }
+
+    [Fact]
+    public async Task Visualize_RejectsMissingRequestBody()
+    {
+        var controller = CreateController(ownerId: "owner-1", requestUserId: "owner-1");
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() => controller.Visualize(
+            "dataset-1",
+            null,
+            CancellationToken.None));
+
+        Assert.Equal(ApiErrorCode.ValidationFailed, exception.Code);
+        Assert.Equal(400, exception.StatusCode);
+        Assert.Equal("Visualization request body is required.", exception.Message);
     }
 
     [Fact]
@@ -127,6 +143,14 @@ public sealed class DatasetsControllerTests
             CancellationToken cancellationToken)
         {
             throw new NotSupportedException();
+        }
+
+        public async IAsyncEnumerable<DatasetRecord> StreamRecordsAsync(
+            string datasetId,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await Task.CompletedTask;
+            yield break;
         }
 
         public Task DeleteAsync(string datasetId, CancellationToken cancellationToken)

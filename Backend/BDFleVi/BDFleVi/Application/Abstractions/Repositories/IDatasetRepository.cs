@@ -39,10 +39,10 @@ public interface IDatasetRepository
     Task UpdateStatusAsync(string datasetId, DatasetProcessingStatus status, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Adds parsed records for a dataset.
+    /// Adds a batch of parsed records for a dataset.
     /// </summary>
     /// <param name="datasetId">Unique dataset identifier.</param>
-    /// <param name="records">Parsed records to persist.</param>
+    /// <param name="records">Parsed record batch to persist.</param>
     /// <param name="cancellationToken">Token used to cancel the operation.</param>
     Task AddRecordsAsync(string datasetId, IReadOnlyCollection<DatasetRecord> records, CancellationToken cancellationToken);
 
@@ -53,6 +53,14 @@ public interface IDatasetRepository
     /// <param name="cancellationToken">Token used to cancel the operation.</param>
     /// <returns>Collection of dataset records.</returns>
     Task<IReadOnlyCollection<DatasetRecord>> GetRecordsAsync(string datasetId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Streams parsed records for a dataset without materializing the full record set in memory.
+    /// </summary>
+    /// <param name="datasetId">Unique dataset identifier.</param>
+    /// <param name="cancellationToken">Token used to cancel the operation.</param>
+    /// <returns>Asynchronous sequence of dataset records.</returns>
+    IAsyncEnumerable<DatasetRecord> StreamRecordsAsync(string datasetId, CancellationToken cancellationToken);
 
     /// <summary>
     /// Deletes dataset metadata and all parsed records for a dataset.

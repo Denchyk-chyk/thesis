@@ -32,4 +32,24 @@ public sealed class MongoDbInitializerTests
         Assert.Equal("ux_users_normalized_email", indexes.Single().Options.Name);
         Assert.True(indexes.Single().Options.Unique);
     }
+
+    [Fact]
+    public void BuildVisualizationJobIndexes_DefinesOwnerAndDatasetIndexes()
+    {
+        var indexes = MongoDbInitializer.BuildVisualizationJobIndexes();
+
+        Assert.Equal(2, indexes.Count);
+        Assert.Contains(indexes, index => index.Options.Name == "ix_visualization_jobs_owner_created");
+        Assert.Contains(indexes, index => index.Options.Name == "ix_visualization_jobs_dataset");
+    }
+
+    [Fact]
+    public void BuildVisualizationJobEventIndexes_DefinesUniqueJobSequenceIndex()
+    {
+        var indexes = MongoDbInitializer.BuildVisualizationJobEventIndexes();
+
+        Assert.Single(indexes);
+        Assert.Equal("ux_visualization_job_events_job_sequence", indexes.Single().Options.Name);
+        Assert.True(indexes.Single().Options.Unique);
+    }
 }

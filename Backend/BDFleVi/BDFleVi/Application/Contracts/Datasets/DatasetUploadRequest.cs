@@ -7,4 +7,5 @@ public sealed record DatasetUploadRequest(
     string FileName,
     string ContentType,
     DatasetFileFormat Format,
-    Stream Content);
+    Stream Content,
+    long? ContentLength = null);

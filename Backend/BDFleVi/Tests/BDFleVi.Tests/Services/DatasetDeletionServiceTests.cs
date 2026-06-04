@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using BDFleVi.Application.Abstractions.Repositories;
 using BDFleVi.Application.Abstractions.Storage;
 using BDFleVi.Application.Errors;
@@ -108,6 +109,14 @@ public sealed class DatasetDeletionServiceTests
             CancellationToken cancellationToken)
         {
             throw new NotSupportedException();
+        }
+
+        public async IAsyncEnumerable<DatasetRecord> StreamRecordsAsync(
+            string datasetId,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await Task.CompletedTask;
+            yield break;
         }
 
         public Task DeleteAsync(string datasetId, CancellationToken cancellationToken)

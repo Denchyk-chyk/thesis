@@ -1,0 +1,77 @@
+using System.Security.Claims;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using BDFleVi.Application.Abstractions.Services;
+using BDFleVi.Application.Contracts.Visualization;
+using BDFleVi.Application.Errors;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+namespace BDFleVi.Controllers;
+
+[ApiController]
+[Authorize]
+[Route("api/visualizations")]
+public sealed class VisualizationsController : ControllerBase
+{
+    private static readonly JsonSerializerOptions StreamJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    private readonly IVisualizationJobService visualizationJobService;
+
+    public VisualizationsController(IVisualizationJobService visualizationJobService)
+    {
+        this.visualizationJobService = visualizationJobService;
+    }
+
+    [HttpPost]
+    public async Task<ActionResult<VisualizationJobCreatedDto>> Create(
+        [FromBody] CreateVisualizationJobRequest? request,
+        CancellationToken cancellationToken)
+    {
+        if (request is null)
+        {
+            throw ApiException.Validation("Visualization job request body is required.");
+        }
+
+        var result = await visualizationJobService.CreateAsync(GetOwnerId(), request, cancellationToken);
+        return Accepted(result.StreamUrl, result);
+    }
+
+    [HttpGet("{jobId}")]
+    public async Task<ActionResult<VisualizationJobSnapshot>> Get(
+        string jobId,
+        CancellationToken cancellationToken)
+    {
+        var result = await visualizationJobService.GetAsync(jobId, GetOwnerId(), cancellationToken);
+        return Ok(result);
+    }
+
+    [HttpGet("{jobId}/stream")]
+    public async Task Stream(string jobId, CancellationToken cancellationToken)
+    {
+        Response.ContentType = "application/x-ndjson";
+        Response.Headers.CacheControl = "no-cache";
+        Response.Headers.XContentTypeOptions = "nosniff";
+
+        await foreach (var streamEvent in visualizationJobService.StreamAsync(jobId, GetOwnerId(), cancellationToken))
+        {
+            await JsonSerializer.SerializeAsync(Response.Body, streamEvent, StreamJsonOptions, cancellationToken);
+            await Response.WriteAsync("\n", cancellationToken);
+            await Response.Body.FlushAsync(cancellationToken);
+        }
+    }
+
+    private string GetOwnerId()
+    {
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            throw ApiException.Forbidden("Authenticated user id claim is missing.");
+        }
+
+        return userId;
+    }
+}
