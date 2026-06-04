@@ -13,7 +13,7 @@ namespace BDFleVi.Controllers;
 
 [ApiController]
 [Authorize]
-[Route("api/datasets")]
+[Route(ApiRoutes.V1 + "/datasets")]
 public sealed class DatasetsController : ControllerBase
 {
     private readonly IDatasetUploadService uploadService;

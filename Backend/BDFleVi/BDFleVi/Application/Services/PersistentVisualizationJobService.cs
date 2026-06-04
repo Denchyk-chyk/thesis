@@ -144,7 +144,7 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
         return new VisualizationJobCreatedDto(
             jobId,
             VisualizationJobStatuses.Queued,
-            $"/api/visualizations/{jobId}/stream");
+            $"/api/v1/visualizations/{jobId}/stream");
     }
 
     public async Task<VisualizationJobSnapshot> CancelAsync(

@@ -11,7 +11,7 @@ namespace BDFleVi.Controllers;
 
 [ApiController]
 [Authorize]
-[Route("api/visualizations")]
+[Route(ApiRoutes.V1 + "/visualizations")]
 public sealed class VisualizationsController : ControllerBase
 {
     private static readonly JsonSerializerOptions StreamJsonOptions = new(JsonSerializerDefaults.Web)

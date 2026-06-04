@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace BDFleVi.Controllers;
 
 [ApiController]
-[Route("api/auth")]
+[Route(ApiRoutes.V1 + "/auth")]
 public sealed class AuthController : ControllerBase
 {
     private readonly IAuthService authService;

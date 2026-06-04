@@ -8,6 +8,12 @@ Base URL in local development:
 http://localhost:5255
 ```
 
+Current versioned API prefix:
+
+```text
+/api/v1
+```
+
 JSON uses camelCase property names. Enum values are serialized as strings.
 
 Authenticated endpoints require:
@@ -149,7 +155,7 @@ Response `200 OK`:
 
 ## Auth
 
-### POST `/api/auth/register`
+### POST `/api/v1/auth/register`
 
 Creates a user and returns an access token.
 
@@ -184,7 +190,7 @@ Common errors:
 - `400 ValidationFailed`: missing fields or password shorter than 8 characters.
 - `409 Conflict`: email already exists.
 
-### POST `/api/auth/login`
+### POST `/api/v1/auth/login`
 
 Authenticates an existing user.
 
@@ -207,7 +213,7 @@ Common errors:
 
 All dataset endpoints require authentication.
 
-### POST `/api/datasets`
+### POST `/api/v1/datasets`
 
 Uploads a CSV or JSON dataset.
 
@@ -262,7 +268,7 @@ Common errors:
 - `400 UnsupportedFormat`: extension is not `.csv` or `.json`.
 - `401 Unauthorized`: missing/invalid token.
 
-### GET `/api/datasets`
+### GET `/api/v1/datasets`
 
 Lists datasets owned by the authenticated user.
 
@@ -289,18 +295,18 @@ Response `200 OK`:
 ]
 ```
 
-### GET `/api/datasets/{datasetId}`
+### GET `/api/v1/datasets/{datasetId}`
 
 Gets one dataset summary.
 
-Response `200 OK`: same object shape as one item from `GET /api/datasets`.
+Response `200 OK`: same object shape as one item from `GET /api/v1/datasets`.
 
 Common errors:
 
 - `403 Forbidden`: dataset belongs to another user.
 - `404 NotFound`: dataset does not exist.
 
-### DELETE `/api/datasets/{datasetId}`
+### DELETE `/api/v1/datasets/{datasetId}`
 
 Deletes dataset metadata, parsed records, and raw file.
 
@@ -315,7 +321,7 @@ Common errors:
 - `403 Forbidden`: dataset belongs to another user.
 - `404 NotFound`: dataset does not exist.
 
-### POST `/api/datasets/{datasetId}/visualize`
+### POST `/api/v1/datasets/{datasetId}/visualize`
 
 Synchronous visualization endpoint.
 
@@ -368,7 +374,7 @@ Visualization jobs are the preferred frontend flow for larger datasets.
 
 All visualization job endpoints require authentication.
 
-### POST `/api/visualizations`
+### POST `/api/v1/visualizations`
 
 Creates a visualization job and starts background processing.
 
@@ -394,7 +400,7 @@ Response `202 Accepted`:
 {
   "jobId": "job-id",
   "status": "Queued",
-  "streamUrl": "/api/visualizations/job-id/stream"
+  "streamUrl": "/api/v1/visualizations/job-id/stream"
 }
 ```
 
@@ -412,7 +418,7 @@ Lifecycle limits:
 - Terminal jobs are jobs with `Completed`, `Failed`, or `Canceled` status.
 - Terminal jobs older than 7 days are eligible for backend cleanup.
 
-### GET `/api/visualizations/{jobId}`
+### GET `/api/v1/visualizations/{jobId}`
 
 Gets the persisted job status.
 
@@ -463,7 +469,7 @@ Common errors:
 - `403 Forbidden`: job belongs to another user.
 - `404 NotFound`: job does not exist.
 
-### POST `/api/visualizations/{jobId}/cancel`
+### POST `/api/v1/visualizations/{jobId}/cancel`
 
 Cancels a queued or running visualization job.
 
@@ -496,7 +502,7 @@ Common errors:
 - `403 Forbidden`: job belongs to another user.
 - `404 NotFound`: job does not exist.
 
-### GET `/api/visualizations/{jobId}/stream`
+### GET `/api/v1/visualizations/{jobId}/stream`
 
 Streams visualization events as NDJSON.
 
@@ -595,13 +601,13 @@ Preprocessing caveat:
 Recommended visualization flow:
 
 1. Upload/select dataset.
-2. Call `POST /api/visualizations`.
-3. Open `GET /api/visualizations/{jobId}/stream`.
+2. Call `POST /api/v1/visualizations`.
+3. Open `GET /api/v1/visualizations/{jobId}/stream`.
 4. Parse NDJSON line by line.
 5. Update progress UI from `progress`.
 6. Append points to ECharts from `point`.
 7. Mark chart complete from `completed`.
-8. Use `POST /api/visualizations/{jobId}/cancel` when the user cancels a running visualization.
-9. Optionally call `GET /api/visualizations/{jobId}` to refresh persisted status.
+8. Use `POST /api/v1/visualizations/{jobId}/cancel` when the user cancels a running visualization.
+9. Optionally call `GET /api/v1/visualizations/{jobId}` to refresh persisted status.
 
-Use the synchronous `POST /api/datasets/{datasetId}/visualize` only for small datasets or quick debug flows.
+Use the synchronous `POST /api/v1/datasets/{datasetId}/visualize` only for small datasets or quick debug flows.

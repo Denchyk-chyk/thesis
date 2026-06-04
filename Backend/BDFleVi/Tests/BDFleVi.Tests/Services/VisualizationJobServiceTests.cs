@@ -44,7 +44,7 @@ public sealed class VisualizationJobServiceTests
         }
 
         Assert.Equal("Queued", created.Status);
-        Assert.Equal($"/api/visualizations/{created.JobId}/stream", created.StreamUrl);
+        Assert.Equal($"/api/v1/visualizations/{created.JobId}/stream", created.StreamUrl);
         Assert.Contains(events, streamEvent => streamEvent.Type == "created");
         Assert.Contains(events, streamEvent => streamEvent.Type == "progress");
         Assert.Contains(events, streamEvent => streamEvent.Type == "point" && streamEvent.Point == new VisualizationPointDto("1", 15));
