@@ -521,8 +521,8 @@ Example response:
 {"type":"created","jobId":"job-id","status":"Queued","stage":"Queued","progressPercent":0,"processedRecords":0,"totalRecords":4,"point":null,"metadata":null,"error":null}
 {"type":"progress","jobId":"job-id","status":"Running","stage":"Preparing","progressPercent":0,"processedRecords":0,"totalRecords":4,"point":null,"metadata":null,"error":null}
 {"type":"progress","jobId":"job-id","status":"Running","stage":"StreamingPoints","progressPercent":65,"processedRecords":0,"totalRecords":4,"point":null,"metadata":null,"error":null}
-{"type":"point","jobId":"job-id","status":"Running","stage":"StreamingPoints","progressPercent":null,"processedRecords":1,"totalRecords":null,"point":{"x":"1","y":15},"metadata":null,"error":null}
-{"type":"point","jobId":"job-id","status":"Running","stage":"StreamingPoints","progressPercent":null,"processedRecords":2,"totalRecords":null,"point":{"x":"3","y":40},"metadata":null,"error":null}
+{"type":"point","jobId":"job-id","status":"Running","stage":"StreamingPoints","progressPercent":82,"processedRecords":2,"totalRecords":4,"point":{"x":"1","y":15},"metadata":null,"error":null}
+{"type":"point","jobId":"job-id","status":"Running","stage":"StreamingPoints","progressPercent":99,"processedRecords":4,"totalRecords":4,"point":{"x":"3","y":40},"metadata":null,"error":null}
 {"type":"completed","jobId":"job-id","status":"Completed","stage":"Completed","progressPercent":100,"processedRecords":4,"totalRecords":4,"point":null,"metadata":{"sourceRecordCount":4,"renderedPointCount":2,"binSize":2,"generatedAt":"2026-06-04T10:00:01+00:00"},"error":null}
 ```
 
@@ -540,9 +540,9 @@ Event shape:
   "jobId": "job-id",
   "status": "Running",
   "stage": "StreamingPoints",
-  "progressPercent": null,
-  "processedRecords": 1,
-  "totalRecords": null,
+  "progressPercent": 82,
+  "processedRecords": 2,
+  "totalRecords": 4,
   "point": {
     "x": "1",
     "y": 15
@@ -567,6 +567,7 @@ Frontend behavior:
 
 - Render progress UI from `progress` events.
 - Append chart points from `point` events.
+- `point` events can also carry progress values, so the progress bar can continue moving while points are appended.
 - Finalize chart from `completed.metadata`.
 - Show a user-facing error from `error.error`.
 - Stop reading and show a canceled state from `canceled`.
@@ -585,7 +586,9 @@ Preprocessing caveat:
 - `FillWithMean` requires a mean prepass.
 - `MinMax` requires min/max statistics.
 - `ZScore` requires mean and standard deviation.
-- During these stages the client receives progress events before point events.
+- Progress is pass-aware: required prepasses and the final streaming pass each receive a proportional progress range.
+- During prepass stages the client receives progress events before point events.
+- During the final streaming pass, progress can arrive through both `progress` and `point` events.
 
 ## Frontend Integration Notes
 
