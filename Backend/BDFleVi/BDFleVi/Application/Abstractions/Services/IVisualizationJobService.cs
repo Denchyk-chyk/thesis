@@ -14,6 +14,11 @@ public interface IVisualizationJobService
         CreateVisualizationJobRequest request,
         CancellationToken cancellationToken);
 
+    Task<VisualizationJobSnapshot> CancelAsync(
+        string jobId,
+        string ownerId,
+        CancellationToken cancellationToken);
+
     IAsyncEnumerable<VisualizationStreamEventDto> StreamAsync(
         string jobId,
         string ownerId,

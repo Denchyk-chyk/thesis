@@ -30,6 +30,11 @@ public sealed class ApiException : Exception
         return new ApiException(ApiErrorCode.Forbidden, message, StatusCodes.Status403Forbidden);
     }
 
+    public static ApiException Conflict(string message)
+    {
+        return new ApiException(ApiErrorCode.Conflict, message, StatusCodes.Status409Conflict);
+    }
+
     public static ApiException UnsupportedFormat(string message)
     {
         return new ApiException(ApiErrorCode.UnsupportedFormat, message, StatusCodes.Status400BadRequest);

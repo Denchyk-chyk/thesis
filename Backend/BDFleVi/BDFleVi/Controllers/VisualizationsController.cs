@@ -49,6 +49,15 @@ public sealed class VisualizationsController : ControllerBase
         return Ok(result);
     }
 
+    [HttpPost("{jobId}/cancel")]
+    public async Task<ActionResult<VisualizationJobSnapshot>> Cancel(
+        string jobId,
+        CancellationToken cancellationToken)
+    {
+        var result = await visualizationJobService.CancelAsync(jobId, GetOwnerId(), cancellationToken);
+        return Ok(result);
+    }
+
     [HttpGet("{jobId}/stream")]
     public async Task Stream(string jobId, CancellationToken cancellationToken)
     {

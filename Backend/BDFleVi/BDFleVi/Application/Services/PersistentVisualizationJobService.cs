@@ -5,8 +5,10 @@ using BDFleVi.Application.Abstractions.Validation;
 using BDFleVi.Application.Abstractions.Visualization;
 using BDFleVi.Application.Contracts.Visualization;
 using BDFleVi.Application.Errors;
+using BDFleVi.Options;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace BDFleVi.Application.Services;
 
@@ -17,13 +19,16 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
     private readonly ConcurrentDictionary<string, ActiveVisualizationJob> activeJobs = new(StringComparer.Ordinal);
     private readonly IServiceScopeFactory scopeFactory;
     private readonly ILogger<PersistentVisualizationJobService> logger;
+    private readonly IOptions<VisualizationJobOptions> options;
 
     public PersistentVisualizationJobService(
         IServiceScopeFactory scopeFactory,
-        ILogger<PersistentVisualizationJobService> logger)
+        ILogger<PersistentVisualizationJobService> logger,
+        IOptions<VisualizationJobOptions> options)
     {
         this.scopeFactory = scopeFactory;
         this.logger = logger;
+        this.options = options;
     }
 
     public async Task<VisualizationJobSnapshot> GetAsync(
@@ -72,6 +77,15 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
         var datasetRepository = validationScope.ServiceProvider.GetRequiredService<IDatasetRepository>();
         var jobRepository = validationScope.ServiceProvider.GetRequiredService<IVisualizationJobRepository>();
         var validator = validationScope.ServiceProvider.GetRequiredService<IDatasetValidator>();
+        await DeleteExpiredJobsAsync(jobRepository, cancellationToken);
+
+        var activeJobCount = await jobRepository.CountActiveByOwnerAsync(ownerId, cancellationToken);
+        var activeJobLimit = Math.Max(1, options.Value.MaxActiveJobsPerUser);
+        if (activeJobCount >= activeJobLimit)
+        {
+            throw ApiException.Conflict(
+                $"Active visualization job limit exceeded. Maximum active jobs per user is {activeJobLimit}.");
+        }
 
         var metadata = await datasetRepository.GetMetadataAsync(request.DatasetId, cancellationToken);
         if (metadata is null)
@@ -91,8 +105,8 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
             jobId,
             ownerId,
             request.DatasetId,
-            "Queued",
-            "Queued",
+            VisualizationJobStatuses.Queued,
+            VisualizationJobStages.Queued,
             0,
             0,
             metadata.RecordCount,
@@ -113,10 +127,10 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
             jobRepository,
             activeJob,
             new VisualizationStreamEventDto(
-                "created",
+                VisualizationStreamEventTypes.Created,
                 jobId,
-                "Queued",
-                "Queued",
+                VisualizationJobStatuses.Queued,
+                VisualizationJobStages.Queued,
                 0,
                 0,
                 metadata.RecordCount,
@@ -125,12 +139,69 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
                 null),
             cancellationToken);
 
-        _ = Task.Run(() => RunJobAsync(activeJob, request, CancellationToken.None), CancellationToken.None);
+        _ = Task.Run(() => RunJobAsync(activeJob, request), CancellationToken.None);
 
         return new VisualizationJobCreatedDto(
             jobId,
-            "Queued",
+            VisualizationJobStatuses.Queued,
             $"/api/visualizations/{jobId}/stream");
+    }
+
+    public async Task<VisualizationJobSnapshot> CancelAsync(
+        string jobId,
+        string ownerId,
+        CancellationToken cancellationToken)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var jobRepository = scope.ServiceProvider.GetRequiredService<IVisualizationJobRepository>();
+        var snapshot = await jobRepository.GetAsync(jobId, cancellationToken);
+
+        if (snapshot is null)
+        {
+            throw ApiException.NotFound("Visualization job was not found.");
+        }
+
+        if (!string.Equals(snapshot.OwnerId, ownerId, StringComparison.Ordinal))
+        {
+            throw ApiException.Forbidden("Visualization job belongs to another user.");
+        }
+
+        if (IsTerminal(snapshot.Status))
+        {
+            return snapshot;
+        }
+
+        var canceledEvent = new VisualizationStreamEventDto(
+            VisualizationStreamEventTypes.Canceled,
+            jobId,
+            VisualizationJobStatuses.Canceled,
+            VisualizationJobStages.Canceled,
+            snapshot.ProgressPercent,
+            snapshot.ProcessedRecords,
+            snapshot.TotalRecords,
+            null,
+            null,
+            null);
+
+        if (activeJobs.TryGetValue(jobId, out var activeJob))
+        {
+            activeJob.Cancel();
+            await PersistAndPublishAsync(jobRepository, activeJob, canceledEvent, cancellationToken);
+        }
+        else
+        {
+            var sequence = await jobRepository.GetLastSequenceAsync(jobId, cancellationToken) + 1;
+            await jobRepository.AppendEventAsync(jobId, sequence, canceledEvent, cancellationToken);
+            await jobRepository.UpdateFromEventAsync(jobId, canceledEvent, cancellationToken);
+        }
+
+        var canceledSnapshot = await jobRepository.GetAsync(jobId, cancellationToken);
+        return canceledSnapshot ?? snapshot with
+        {
+            Status = VisualizationJobStatuses.Canceled,
+            Stage = VisualizationJobStages.Canceled,
+            CompletedAt = DateTimeOffset.UtcNow
+        };
     }
 
     public async IAsyncEnumerable<VisualizationStreamEventDto> StreamAsync(
@@ -186,10 +257,10 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
             if (!activeJobs.ContainsKey(jobId))
             {
                 var interruptedEvent = new VisualizationStreamEventDto(
-                    "error",
+                    VisualizationStreamEventTypes.Error,
                     jobId,
-                    "Failed",
-                    "Interrupted",
+                    VisualizationJobStatuses.Failed,
+                    VisualizationJobStages.Interrupted,
                     snapshot.ProgressPercent,
                     snapshot.ProcessedRecords,
                     snapshot.TotalRecords,
@@ -209,8 +280,7 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
 
     private async Task RunJobAsync(
         ActiveVisualizationJob activeJob,
-        CreateVisualizationJobRequest request,
-        CancellationToken cancellationToken)
+        CreateVisualizationJobRequest request)
     {
         try
         {
@@ -219,7 +289,7 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
             var jobRepository = scope.ServiceProvider.GetRequiredService<IVisualizationJobRepository>();
             var streamProcessor = scope.ServiceProvider.GetRequiredService<IVisualizationStreamProcessor>();
 
-            var metadata = await datasetRepository.GetMetadataAsync(request.DatasetId, cancellationToken);
+            var metadata = await datasetRepository.GetMetadataAsync(request.DatasetId, activeJob.CancellationToken);
             if (metadata is null)
             {
                 throw ApiException.NotFound("Dataset was not found.");
@@ -231,10 +301,19 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
                 metadata.RecordCount,
                 token => datasetRepository.StreamRecordsAsync(request.DatasetId, token),
                 request.Options,
-                cancellationToken))
+                activeJob.CancellationToken))
             {
-                await PersistAndPublishAsync(jobRepository, activeJob, streamEvent, cancellationToken);
+                if (activeJob.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                await PersistAndPublishAsync(jobRepository, activeJob, streamEvent, activeJob.CancellationToken);
             }
+        }
+        catch (OperationCanceledException) when (activeJob.IsCancellationRequested)
+        {
+            logger.LogInformation("Visualization job {JobId} was canceled.", activeJob.JobId);
         }
         catch (Exception exception)
         {
@@ -247,10 +326,10 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
                 jobRepository,
                 activeJob,
                 new VisualizationStreamEventDto(
-                    "error",
+                    VisualizationStreamEventTypes.Error,
                     activeJob.JobId,
-                    "Failed",
-                    "Failed",
+                    VisualizationJobStatuses.Failed,
+                    VisualizationJobStages.Failed,
                     null,
                     0,
                     null,
@@ -278,8 +357,9 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
 
     private static bool IsTerminal(string status)
     {
-        return string.Equals(status, "Completed", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(status, "Failed", StringComparison.OrdinalIgnoreCase);
+        return string.Equals(status, VisualizationJobStatuses.Completed, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(status, VisualizationJobStatuses.Failed, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(status, VisualizationJobStatuses.Canceled, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string GetSafeErrorMessage(Exception exception)
@@ -287,8 +367,22 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
         return exception is ApiException ? exception.Message : "Visualization job failed unexpectedly.";
     }
 
+    private async Task DeleteExpiredJobsAsync(
+        IVisualizationJobRepository jobRepository,
+        CancellationToken cancellationToken)
+    {
+        if (options.Value.RetentionDays <= 0)
+        {
+            return;
+        }
+
+        var cutoff = DateTimeOffset.UtcNow.AddDays(-options.Value.RetentionDays);
+        await jobRepository.DeleteTerminalJobsOlderThanAsync(cutoff, cancellationToken);
+    }
+
     private sealed class ActiveVisualizationJob
     {
+        private readonly CancellationTokenSource cancellationTokenSource = new();
         private long sequence;
 
         public ActiveVisualizationJob(
@@ -306,6 +400,15 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
         public string OwnerId { get; }
 
         public string DatasetId { get; }
+
+        public CancellationToken CancellationToken => cancellationTokenSource.Token;
+
+        public bool IsCancellationRequested => cancellationTokenSource.IsCancellationRequested;
+
+        public void Cancel()
+        {
+            cancellationTokenSource.Cancel();
+        }
 
         public long NextSequence()
         {

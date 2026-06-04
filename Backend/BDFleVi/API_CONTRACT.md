@@ -401,8 +401,16 @@ Response `202 Accepted`:
 Common errors:
 
 - `400 ValidationFailed`: invalid preprocessing options.
+- `409 Conflict`: active visualization job limit exceeded.
 - `403 Forbidden`: dataset belongs to another user.
 - `404 NotFound`: dataset does not exist.
+
+Lifecycle limits:
+
+- A user can have up to 3 active visualization jobs by default.
+- Active jobs are jobs with `Queued` or `Running` status.
+- Terminal jobs are jobs with `Completed`, `Failed`, or `Canceled` status.
+- Terminal jobs older than 7 days are eligible for backend cleanup.
 
 ### GET `/api/visualizations/{jobId}`
 
@@ -433,6 +441,7 @@ Queued
 Running
 Completed
 Failed
+Canceled
 ```
 
 Known stages:
@@ -445,8 +454,42 @@ ComputingNormalizationStats
 StreamingPoints
 Completed
 Failed
+Canceled
 Interrupted
 ```
+
+Common errors:
+
+- `403 Forbidden`: job belongs to another user.
+- `404 NotFound`: job does not exist.
+
+### POST `/api/visualizations/{jobId}/cancel`
+
+Cancels a queued or running visualization job.
+
+Response `200 OK`:
+
+```json
+{
+  "id": "job-id",
+  "ownerId": "user-id",
+  "datasetId": "dataset-id",
+  "status": "Canceled",
+  "stage": "Canceled",
+  "progressPercent": 65,
+  "processedRecords": 10,
+  "totalRecords": 100,
+  "error": null,
+  "createdAt": "2026-06-04T10:00:00+00:00",
+  "completedAt": "2026-06-04T10:00:02+00:00"
+}
+```
+
+Behavior:
+
+- Cancel is idempotent for terminal jobs. If the job is already `Completed`, `Failed`, or `Canceled`, the existing snapshot is returned.
+- Cancel appends a `canceled` stream event and marks the job as terminal.
+- Cancel does not delete the dataset or previously persisted job events.
 
 Common errors:
 
@@ -483,6 +526,12 @@ Example response:
 {"type":"completed","jobId":"job-id","status":"Completed","stage":"Completed","progressPercent":100,"processedRecords":4,"totalRecords":4,"point":null,"metadata":{"sourceRecordCount":4,"renderedPointCount":2,"binSize":2,"generatedAt":"2026-06-04T10:00:01+00:00"},"error":null}
 ```
 
+Canceled job example:
+
+```json
+{"type":"canceled","jobId":"job-id","status":"Canceled","stage":"Canceled","progressPercent":65,"processedRecords":10,"totalRecords":100,"point":null,"metadata":null,"error":null}
+```
+
 Event shape:
 
 ```json
@@ -511,6 +560,7 @@ progress
 point
 completed
 error
+canceled
 ```
 
 Frontend behavior:
@@ -519,6 +569,7 @@ Frontend behavior:
 - Append chart points from `point` events.
 - Finalize chart from `completed.metadata`.
 - Show a user-facing error from `error.error`.
+- Stop reading and show a canceled state from `canceled`.
 
 Persistence/replay behavior:
 
@@ -526,6 +577,7 @@ Persistence/replay behavior:
 - Reopening the stream after completion replays stored events.
 - Multiple clients can read the same stream independently.
 - If the backend was restarted while a job was active, the job can be marked as `Failed` with stage `Interrupted`.
+- Canceling a job also persists a terminal event, so a later stream replay includes the `canceled` event.
 
 Preprocessing caveat:
 
@@ -546,6 +598,7 @@ Recommended visualization flow:
 5. Update progress UI from `progress`.
 6. Append points to ECharts from `point`.
 7. Mark chart complete from `completed`.
-8. Optionally call `GET /api/visualizations/{jobId}` to refresh persisted status.
+8. Use `POST /api/visualizations/{jobId}/cancel` when the user cancels a running visualization.
+9. Optionally call `GET /api/visualizations/{jobId}` to refresh persisted status.
 
 Use the synchronous `POST /api/datasets/{datasetId}/visualize` only for small datasets or quick debug flows.

@@ -56,25 +56,25 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
         PreprocessingOptionsDto options,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        yield return Progress(jobId, "Preparing", 0, 0, sourceRecordCount);
+        yield return Progress(jobId, VisualizationJobStages.Preparing, 0, 0, sourceRecordCount);
 
         var meanValues = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         if (options.NullHandlingMode == NullHandlingMode.FillWithMean)
         {
-            yield return Progress(jobId, "ComputingMean", 5, 0, sourceRecordCount);
+            yield return Progress(jobId, VisualizationJobStages.ComputingMean, 5, 0, sourceRecordCount);
             meanValues = await ComputeMeanValuesAsync(sourceFactory, options, cancellationToken);
-            yield return Progress(jobId, "ComputingMean", 30, sourceRecordCount, sourceRecordCount);
+            yield return Progress(jobId, VisualizationJobStages.ComputingMean, 30, sourceRecordCount, sourceRecordCount);
         }
 
         NormalizationStats? normalizationStats = null;
         if (options.NormalizationMode != NormalizationMode.None)
         {
-            yield return Progress(jobId, "ComputingNormalizationStats", 35, 0, sourceRecordCount);
+            yield return Progress(jobId, VisualizationJobStages.ComputingNormalizationStats, 35, 0, sourceRecordCount);
             normalizationStats = await ComputeNormalizationStatsAsync(sourceFactory, options, meanValues, cancellationToken);
-            yield return Progress(jobId, "ComputingNormalizationStats", 60, sourceRecordCount, sourceRecordCount);
+            yield return Progress(jobId, VisualizationJobStages.ComputingNormalizationStats, 60, sourceRecordCount, sourceRecordCount);
         }
 
-        yield return Progress(jobId, "StreamingPoints", 65, 0, sourceRecordCount);
+        yield return Progress(jobId, VisualizationJobStages.StreamingPoints, 65, 0, sourceRecordCount);
 
         var processedRecords = CreateNormalizedRecords(
             CreateNullHandledRecords(sourceFactory(cancellationToken), options, meanValues, cancellationToken),
@@ -88,10 +88,10 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
             renderedPointCount++;
 
             yield return new VisualizationStreamEventDto(
-                "point",
+                VisualizationStreamEventTypes.Point,
                 jobId,
-                "Running",
-                "StreamingPoints",
+                VisualizationJobStatuses.Running,
+                VisualizationJobStages.StreamingPoints,
                 null,
                 renderedPointCount,
                 null,
@@ -107,10 +107,10 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
             DateTimeOffset.UtcNow);
 
         yield return new VisualizationStreamEventDto(
-            "completed",
+            VisualizationStreamEventTypes.Completed,
             jobId,
-            "Completed",
-            "Completed",
+            VisualizationJobStatuses.Completed,
+            VisualizationJobStages.Completed,
             100,
             sourceRecordCount,
             sourceRecordCount,
@@ -371,9 +371,9 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
         int totalRecords)
     {
         return new VisualizationStreamEventDto(
-            "progress",
+            VisualizationStreamEventTypes.Progress,
             jobId,
-            "Running",
+            VisualizationJobStatuses.Running,
             stage,
             progressPercent,
             processedRecords,

@@ -11,8 +11,10 @@ using BDFleVi.Application.Validation;
 using BDFleVi.Application.Visualization;
 using BDFleVi.Domain.Datasets;
 using BDFleVi.Domain.Preprocessing;
+using BDFleVi.Options;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace BDFleVi.Tests.Services;
 
@@ -158,6 +160,183 @@ public sealed class VisualizationJobServiceTests
         Assert.Equal("Interrupted", snapshot.Stage);
     }
 
+    [Fact]
+    public async Task CreateAsync_RejectsWhenUserActiveJobLimitIsReached()
+    {
+        var jobRepository = new FakeVisualizationJobRepository();
+        await jobRepository.AddAsync(
+            new VisualizationJobSnapshot(
+                "job-1",
+                "owner-1",
+                "dataset-1",
+                VisualizationJobStatuses.Queued,
+                VisualizationJobStages.Queued,
+                0,
+                0,
+                100,
+                null,
+                DateTimeOffset.UtcNow,
+                null),
+            CancellationToken.None);
+        await jobRepository.AddAsync(
+            new VisualizationJobSnapshot(
+                "job-2",
+                "owner-1",
+                "dataset-1",
+                VisualizationJobStatuses.Running,
+                VisualizationJobStages.StreamingPoints,
+                65,
+                10,
+                100,
+                null,
+                DateTimeOffset.UtcNow,
+                null),
+            CancellationToken.None);
+        var service = CreateService(
+            new FakeDatasetRepository(),
+            jobRepository,
+            new VisualizationJobOptions { MaxActiveJobsPerUser = 2 });
+        var request = new CreateVisualizationJobRequest(
+            "dataset-1",
+            new PreprocessingOptionsDto(
+                NullHandlingMode.Drop,
+                NormalizationMode.None,
+                BinSize: 1,
+                XAxisColumn: "day",
+                YAxisColumn: "value",
+                Filters: []));
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() =>
+            service.CreateAsync("owner-1", request, CancellationToken.None));
+
+        Assert.Equal(ApiErrorCode.Conflict, exception.Code);
+        Assert.Contains("Maximum active jobs per user is 2", exception.Message);
+    }
+
+    [Fact]
+    public async Task CreateAsync_DeletesExpiredTerminalJobsBeforeStartingNewJob()
+    {
+        var jobRepository = new FakeVisualizationJobRepository();
+        await jobRepository.AddAsync(
+            new VisualizationJobSnapshot(
+                "expired-job",
+                "owner-1",
+                "dataset-1",
+                VisualizationJobStatuses.Completed,
+                VisualizationJobStages.Completed,
+                100,
+                100,
+                100,
+                null,
+                DateTimeOffset.UtcNow.AddDays(-10),
+                DateTimeOffset.UtcNow.AddDays(-8)),
+            CancellationToken.None);
+        await jobRepository.AppendEventAsync(
+            "expired-job",
+            1,
+            new VisualizationStreamEventDto(
+                VisualizationStreamEventTypes.Completed,
+                "expired-job",
+                VisualizationJobStatuses.Completed,
+                VisualizationJobStages.Completed,
+                100,
+                100,
+                100,
+                null,
+                null,
+                null),
+            CancellationToken.None);
+        var service = CreateService(
+            new FakeDatasetRepository(),
+            jobRepository,
+            new VisualizationJobOptions { RetentionDays = 7 });
+        var request = new CreateVisualizationJobRequest(
+            "dataset-1",
+            new PreprocessingOptionsDto(
+                NullHandlingMode.Drop,
+                NormalizationMode.None,
+                BinSize: 1,
+                XAxisColumn: "day",
+                YAxisColumn: "value",
+                Filters: []));
+
+        await service.CreateAsync("owner-1", request, CancellationToken.None);
+
+        Assert.Equal(1, jobRepository.DeleteTerminalJobsOlderThanCallCount);
+        Assert.Null(await jobRepository.GetAsync("expired-job", CancellationToken.None));
+        Assert.DoesNotContain(jobRepository.StoredEvents, storedEvent => storedEvent.Event.JobId == "expired-job");
+    }
+
+    [Fact]
+    public async Task CancelAsync_PersistsCanceledStatusAndEventForNonTerminalJob()
+    {
+        var jobRepository = new FakeVisualizationJobRepository();
+        var job = new VisualizationJobSnapshot(
+            "job-1",
+            "owner-1",
+            "dataset-1",
+            VisualizationJobStatuses.Running,
+            VisualizationJobStages.StreamingPoints,
+            65,
+            10,
+            100,
+            null,
+            DateTimeOffset.UtcNow,
+            null);
+        await jobRepository.AddAsync(job, CancellationToken.None);
+        await jobRepository.AppendEventAsync(
+            "job-1",
+            1,
+            new VisualizationStreamEventDto(
+                VisualizationStreamEventTypes.Created,
+                "job-1",
+                VisualizationJobStatuses.Queued,
+                VisualizationJobStages.Queued,
+                0,
+                0,
+                100,
+                null,
+                null,
+                null),
+            CancellationToken.None);
+        var service = CreateService(new FakeDatasetRepository(), jobRepository);
+
+        var canceled = await service.CancelAsync("job-1", "owner-1", CancellationToken.None);
+
+        Assert.Equal(VisualizationJobStatuses.Canceled, canceled.Status);
+        Assert.Equal(VisualizationJobStages.Canceled, canceled.Stage);
+        Assert.NotNull(canceled.CompletedAt);
+        var canceledEvent = Assert.Single(
+            jobRepository.StoredEvents,
+            storedEvent => storedEvent.Event.Type == VisualizationStreamEventTypes.Canceled);
+        Assert.Equal(2, canceledEvent.Sequence);
+    }
+
+    [Fact]
+    public async Task CancelAsync_ReturnsTerminalJobWithoutAppendingEvent()
+    {
+        var jobRepository = new FakeVisualizationJobRepository();
+        var job = new VisualizationJobSnapshot(
+            "job-1",
+            "owner-1",
+            "dataset-1",
+            VisualizationJobStatuses.Completed,
+            VisualizationJobStages.Completed,
+            100,
+            100,
+            100,
+            null,
+            DateTimeOffset.UtcNow.AddMinutes(-1),
+            DateTimeOffset.UtcNow);
+        await jobRepository.AddAsync(job, CancellationToken.None);
+        var service = CreateService(new FakeDatasetRepository(), jobRepository);
+
+        var result = await service.CancelAsync("job-1", "owner-1", CancellationToken.None);
+
+        Assert.Equal(VisualizationJobStatuses.Completed, result.Status);
+        Assert.Empty(jobRepository.StoredEvents);
+    }
+
 
     [Fact]
     public async Task CreateAsync_RejectsDatasetOwnedByAnotherUser()
@@ -181,7 +360,8 @@ public sealed class VisualizationJobServiceTests
 
     private static PersistentVisualizationJobService CreateService(
         IDatasetRepository repository,
-        IVisualizationJobRepository jobRepository)
+        IVisualizationJobRepository jobRepository,
+        VisualizationJobOptions? options = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton(repository);
@@ -193,7 +373,8 @@ public sealed class VisualizationJobServiceTests
 
         return new PersistentVisualizationJobService(
             provider.GetRequiredService<IServiceScopeFactory>(),
-            NullLogger<PersistentVisualizationJobService>.Instance);
+            NullLogger<PersistentVisualizationJobService>.Instance,
+            Microsoft.Extensions.Options.Options.Create(options ?? new VisualizationJobOptions()));
     }
 
     private static async Task<IReadOnlyCollection<VisualizationStreamEventDto>> ReadAllAsync(
@@ -216,6 +397,8 @@ public sealed class VisualizationJobServiceTests
         public IReadOnlyCollection<VisualizationJobStoredEvent> StoredEvents =>
             events.Select(item => item.StoredEvent).ToArray();
 
+        public int DeleteTerminalJobsOlderThanCallCount { get; private set; }
+
         public Task AddAsync(VisualizationJobSnapshot job, CancellationToken cancellationToken)
         {
             jobs[job.Id] = job;
@@ -226,6 +409,27 @@ public sealed class VisualizationJobServiceTests
         {
             jobs.TryGetValue(jobId, out var job);
             return Task.FromResult(job);
+        }
+
+        public Task<int> CountActiveByOwnerAsync(string ownerId, CancellationToken cancellationToken)
+        {
+            var count = jobs.Values.Count(job =>
+                string.Equals(job.OwnerId, ownerId, StringComparison.Ordinal) &&
+                (string.Equals(job.Status, VisualizationJobStatuses.Queued, StringComparison.Ordinal) ||
+                    string.Equals(job.Status, VisualizationJobStatuses.Running, StringComparison.Ordinal)));
+
+            return Task.FromResult(count);
+        }
+
+        public Task<long> GetLastSequenceAsync(string jobId, CancellationToken cancellationToken)
+        {
+            var sequence = events
+                .Where(item => item.JobId == jobId)
+                .Select(item => item.StoredEvent.Sequence)
+                .DefaultIfEmpty(0)
+                .Max();
+
+            return Task.FromResult(sequence);
         }
 
         public Task UpdateFromEventAsync(
@@ -246,7 +450,12 @@ public sealed class VisualizationJobServiceTests
                 ProcessedRecords = streamEvent.ProcessedRecords,
                 TotalRecords = streamEvent.TotalRecords,
                 Error = streamEvent.Error,
-                CompletedAt = streamEvent.Type is "completed" or "error" ? DateTimeOffset.UtcNow : job.CompletedAt
+                CompletedAt = streamEvent.Type is
+                    VisualizationStreamEventTypes.Completed or
+                    VisualizationStreamEventTypes.Error or
+                    VisualizationStreamEventTypes.Canceled
+                        ? DateTimeOffset.UtcNow
+                        : job.CompletedAt
             };
 
             return Task.CompletedTask;
@@ -276,6 +485,27 @@ public sealed class VisualizationJobServiceTests
                 yield return storedEvent;
                 await Task.Yield();
             }
+        }
+
+        public Task DeleteTerminalJobsOlderThanAsync(DateTimeOffset cutoff, CancellationToken cancellationToken)
+        {
+            DeleteTerminalJobsOlderThanCallCount++;
+            var expiredJobIds = jobs.Values
+                .Where(job =>
+                    job.CompletedAt < cutoff &&
+                    (string.Equals(job.Status, VisualizationJobStatuses.Completed, StringComparison.Ordinal) ||
+                        string.Equals(job.Status, VisualizationJobStatuses.Failed, StringComparison.Ordinal) ||
+                        string.Equals(job.Status, VisualizationJobStatuses.Canceled, StringComparison.Ordinal)))
+                .Select(job => job.Id)
+                .ToArray();
+
+            foreach (var jobId in expiredJobIds)
+            {
+                jobs.Remove(jobId);
+            }
+
+            events.RemoveAll(item => expiredJobIds.Contains(item.JobId, StringComparer.Ordinal));
+            return Task.CompletedTask;
         }
     }
 

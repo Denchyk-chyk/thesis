@@ -36,6 +36,30 @@ public sealed class MongoVisualizationJobRepository : IVisualizationJobRepositor
         return document?.ToSnapshot();
     }
 
+    public async Task<int> CountActiveByOwnerAsync(string ownerId, CancellationToken cancellationToken)
+    {
+        var activeStatuses = new[]
+        {
+            VisualizationJobStatuses.Queued,
+            VisualizationJobStatuses.Running
+        };
+        var filter = Builders<VisualizationJobDocument>.Filter.Eq(job => job.OwnerId, ownerId) &
+            Builders<VisualizationJobDocument>.Filter.In(job => job.Status, activeStatuses);
+        var count = await jobsCollection.CountDocumentsAsync(filter, cancellationToken: cancellationToken);
+
+        return count > int.MaxValue ? int.MaxValue : (int)count;
+    }
+
+    public async Task<long> GetLastSequenceAsync(string jobId, CancellationToken cancellationToken)
+    {
+        var document = await eventsCollection
+            .Find(streamEvent => streamEvent.JobId == jobId)
+            .SortByDescending(streamEvent => streamEvent.Sequence)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return document?.Sequence ?? 0;
+    }
+
     public async Task UpdateFromEventAsync(
         string jobId,
         VisualizationStreamEventDto streamEvent,
@@ -49,7 +73,10 @@ public sealed class MongoVisualizationJobRepository : IVisualizationJobRepositor
             .Set(job => job.TotalRecords, streamEvent.TotalRecords)
             .Set(job => job.Error, streamEvent.Error);
 
-        if (streamEvent.Type is "completed" or "error")
+        if (streamEvent.Type is
+            VisualizationStreamEventTypes.Completed or
+            VisualizationStreamEventTypes.Error or
+            VisualizationStreamEventTypes.Canceled)
         {
             update = update.Set(job => job.CompletedAt, DateTimeOffset.UtcNow);
         }
@@ -89,6 +116,34 @@ public sealed class MongoVisualizationJobRepository : IVisualizationJobRepositor
                 yield return new VisualizationJobStoredEvent(document.Sequence, document.Event);
             }
         }
+    }
+
+    public async Task DeleteTerminalJobsOlderThanAsync(DateTimeOffset cutoff, CancellationToken cancellationToken)
+    {
+        var terminalStatuses = new[]
+        {
+            VisualizationJobStatuses.Completed,
+            VisualizationJobStatuses.Failed,
+            VisualizationJobStatuses.Canceled
+        };
+        var filter = Builders<VisualizationJobDocument>.Filter.In(job => job.Status, terminalStatuses) &
+            Builders<VisualizationJobDocument>.Filter.Lt(job => job.CompletedAt, cutoff);
+        var expiredJobIds = await jobsCollection
+            .Find(filter)
+            .Project(job => job.Id)
+            .ToListAsync(cancellationToken);
+
+        if (expiredJobIds.Count == 0)
+        {
+            return;
+        }
+
+        await jobsCollection.DeleteManyAsync(
+            job => expiredJobIds.Contains(job.Id),
+            cancellationToken);
+        await eventsCollection.DeleteManyAsync(
+            streamEvent => expiredJobIds.Contains(streamEvent.JobId),
+            cancellationToken);
     }
 
     private sealed class VisualizationJobDocument

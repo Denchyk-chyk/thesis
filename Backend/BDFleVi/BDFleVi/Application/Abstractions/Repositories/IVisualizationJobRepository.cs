@@ -8,6 +8,10 @@ public interface IVisualizationJobRepository
 
     Task<VisualizationJobSnapshot?> GetAsync(string jobId, CancellationToken cancellationToken);
 
+    Task<int> CountActiveByOwnerAsync(string ownerId, CancellationToken cancellationToken);
+
+    Task<long> GetLastSequenceAsync(string jobId, CancellationToken cancellationToken);
+
     Task UpdateFromEventAsync(
         string jobId,
         VisualizationStreamEventDto streamEvent,
@@ -23,4 +27,6 @@ public interface IVisualizationJobRepository
         string jobId,
         long afterSequence,
         CancellationToken cancellationToken);
+
+    Task DeleteTerminalJobsOlderThanAsync(DateTimeOffset cutoff, CancellationToken cancellationToken);
 }

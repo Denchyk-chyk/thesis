@@ -38,8 +38,10 @@ public sealed class MongoDbInitializerTests
     {
         var indexes = MongoDbInitializer.BuildVisualizationJobIndexes();
 
-        Assert.Equal(2, indexes.Count);
+        Assert.Equal(4, indexes.Count);
         Assert.Contains(indexes, index => index.Options.Name == "ix_visualization_jobs_owner_created");
+        Assert.Contains(indexes, index => index.Options.Name == "ix_visualization_jobs_owner_status");
+        Assert.Contains(indexes, index => index.Options.Name == "ix_visualization_jobs_status_completed");
         Assert.Contains(indexes, index => index.Options.Name == "ix_visualization_jobs_dataset");
     }
 

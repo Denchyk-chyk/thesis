@@ -63,6 +63,16 @@ public sealed class MongoDbInitializer : IMongoDbInitializer
                     .Descending("CreatedAt"),
                 new CreateIndexOptions { Name = "ix_visualization_jobs_owner_created" }),
             new CreateIndexModel<BsonDocument>(
+                Builders<BsonDocument>.IndexKeys
+                    .Ascending("OwnerId")
+                    .Ascending("Status"),
+                new CreateIndexOptions { Name = "ix_visualization_jobs_owner_status" }),
+            new CreateIndexModel<BsonDocument>(
+                Builders<BsonDocument>.IndexKeys
+                    .Ascending("Status")
+                    .Ascending("CompletedAt"),
+                new CreateIndexOptions { Name = "ix_visualization_jobs_status_completed" }),
+            new CreateIndexModel<BsonDocument>(
                 Builders<BsonDocument>.IndexKeys.Ascending("DatasetId"),
                 new CreateIndexOptions { Name = "ix_visualization_jobs_dataset" })
         ];
