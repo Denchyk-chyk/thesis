@@ -1,32 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import * as echarts from 'echarts';
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:5255';
 const apiBasePath = `${apiBaseUrl}/api/v1`;
 const authStorageKey = 'bdflevi.auth';
+const processingSettingsStorageKey = 'bdflevi.processingSettings';
 
-const chartRows = [
-  ['2026-05-01', 58, 51],
-  ['2026-05-02', 82, 74],
-  ['2026-05-03', 134, 136],
-  ['2026-05-04', 94, 94],
-  ['2026-05-05', 128, 130],
-  ['2026-05-06', 106, 106],
-  ['2026-05-07', 102, 103],
-  ['2026-05-08', 64, 67],
-  ['2026-05-09', 56, 58],
-  ['2026-05-10', 92, 91],
-  ['2026-05-11', 135, 136],
-  ['2026-05-12', 82, 83],
-  ['2026-05-13', 54, 51],
-  ['2026-05-14', 107, 108],
-  ['2026-05-15', 134, 136],
-  ['2026-05-16', 112, 113],
-  ['2026-05-17', 55, 54],
-  ['2026-05-18', 126, 127],
-  ['2026-05-19', 127, 128],
-  ['2026-05-20', 92, 92],
-];
+const defaultProcessingSettings = {
+  chartType: 'line',
+  nullHandlingMode: 'Drop',
+  normalizationMode: 'None',
+  binSize: 100,
+};
 
 const navItems = [
   { id: 'datasets', label: 'Datasets', icon: 'bi-database' },
@@ -42,6 +26,31 @@ function readStoredAuth() {
     localStorage.removeItem(authStorageKey);
     return null;
   }
+}
+
+function readStoredProcessingSettings() {
+  try {
+    const stored = localStorage.getItem(processingSettingsStorageKey);
+    return normalizeProcessingSettings(stored ? JSON.parse(stored) : {});
+  } catch {
+    localStorage.removeItem(processingSettingsStorageKey);
+    return defaultProcessingSettings;
+  }
+}
+
+function normalizeProcessingSettings(settings) {
+  return {
+    chartType: ['line', 'bar', 'scatter'].includes(settings.chartType)
+      ? settings.chartType
+      : defaultProcessingSettings.chartType,
+    nullHandlingMode: ['Drop', 'FillWithMean', 'Interpolate'].includes(settings.nullHandlingMode)
+      ? settings.nullHandlingMode
+      : defaultProcessingSettings.nullHandlingMode,
+    normalizationMode: ['None', 'MinMax', 'ZScore'].includes(settings.normalizationMode)
+      ? settings.normalizationMode
+      : defaultProcessingSettings.normalizationMode,
+    binSize: Math.max(1, Number(settings.binSize) || defaultProcessingSettings.binSize),
+  };
 }
 
 async function readApiError(response) {
@@ -78,6 +87,7 @@ async function apiFetch(path, { token, ...options } = {}) {
 
 export default function App() {
   const [auth, setAuth] = useState(() => readStoredAuth());
+  const [processingSettings, setProcessingSettings] = useState(() => readStoredProcessingSettings());
   const [activePage, setActivePage] = useState('datasets');
   const [datasets, setDatasets] = useState([]);
   const [selectedDatasetId, setSelectedDatasetId] = useState(null);
@@ -100,6 +110,12 @@ export default function App() {
     setDatasets([]);
     setSelectedDatasetId(null);
     setActivePage('datasets');
+  }, []);
+
+  const handleSaveProcessingSettings = useCallback((nextSettings) => {
+    const normalized = normalizeProcessingSettings(nextSettings);
+    localStorage.setItem(processingSettingsStorageKey, JSON.stringify(normalized));
+    setProcessingSettings(normalized);
   }, []);
 
   const loadDatasets = useCallback(async () => {
@@ -179,9 +195,18 @@ export default function App() {
           />
         )}
         {activePage === 'analytics' && (
-          <AnalyticsPage token={auth.accessToken} selectedDataset={selectedDataset} />
+          <AnalyticsPage
+            token={auth.accessToken}
+            selectedDataset={selectedDataset}
+            processingSettings={processingSettings}
+          />
         )}
-        {activePage === 'settings' && <SettingsPage />}
+        {activePage === 'settings' && (
+          <SettingsPage
+            settings={processingSettings}
+            onSave={handleSaveProcessingSettings}
+          />
+        )}
       </main>
     </div>
   );
@@ -401,6 +426,7 @@ function DatasetsPage({
           ref={fileInputRef}
           className="visually-hidden"
           type="file"
+          aria-label="Dataset file"
           accept=".csv,.json,text/csv,application/json"
           onChange={(event) => uploadFile(event.target.files?.[0])}
         />
@@ -484,12 +510,12 @@ function DatasetsPage({
   );
 }
 
-function AnalyticsPage({ token, selectedDataset }) {
+function AnalyticsPage({ token, selectedDataset, processingSettings }) {
   const [viewMode, setViewMode] = useState('aggregated');
-  const [chartType, setChartType] = useState('line');
-  const [nullHandlingMode, setNullHandlingMode] = useState('Drop');
-  const [normalizationMode, setNormalizationMode] = useState('None');
-  const [binSize, setBinSize] = useState(100);
+  const [chartType, setChartType] = useState(processingSettings.chartType);
+  const [nullHandlingMode, setNullHandlingMode] = useState(processingSettings.nullHandlingMode);
+  const [normalizationMode, setNormalizationMode] = useState(processingSettings.normalizationMode);
+  const [binSize, setBinSize] = useState(processingSettings.binSize);
   const [xAxisColumn, setXAxisColumn] = useState('');
   const [yAxisColumn, setYAxisColumn] = useState('');
   const [categories, setCategories] = useState({ categoryA: true, categoryB: true, categoryC: true });
@@ -502,7 +528,29 @@ function AnalyticsPage({ token, selectedDataset }) {
     () => columns.filter((column) => column.type === 'Number'),
     [columns],
   );
-  const canRunVisualization = Boolean(selectedDataset && xAxisColumn && yAxisColumn && !isStreaming);
+  const hasColumns = columns.length > 0;
+  const hasNumericColumns = numericColumns.length > 0;
+  const datasetIsReady = !selectedDataset || selectedDataset.status === 'Ready';
+  const validationMessage = getVisualizationValidationMessage({
+    selectedDataset,
+    hasColumns,
+    hasNumericColumns,
+    datasetIsReady,
+    xAxisColumn,
+    yAxisColumn,
+  });
+  const canRunVisualization = !validationMessage && !isStreaming;
+
+  useEffect(() => {
+    if (isStreaming) {
+      return;
+    }
+
+    setChartType(processingSettings.chartType);
+    setNullHandlingMode(processingSettings.nullHandlingMode);
+    setNormalizationMode(processingSettings.normalizationMode);
+    setBinSize(processingSettings.binSize);
+  }, [isStreaming, processingSettings]);
 
   useEffect(() => {
     if (!selectedDataset) {
@@ -513,10 +561,7 @@ function AnalyticsPage({ token, selectedDataset }) {
     }
 
     const nextXAxis = selectedDataset.columns?.[0]?.name ?? '';
-    const nextYAxis = selectedDataset.columns?.find((column) => column.type === 'Number')?.name
-      ?? selectedDataset.columns?.[1]?.name
-      ?? selectedDataset.columns?.[0]?.name
-      ?? '';
+    const nextYAxis = selectedDataset.columns?.find((column) => column.type === 'Number')?.name ?? '';
 
     setXAxisColumn(nextXAxis);
     setYAxisColumn(nextYAxis);
@@ -528,7 +573,7 @@ function AnalyticsPage({ token, selectedDataset }) {
   }, []);
 
   async function runVisualization() {
-    if (!selectedDataset || !xAxisColumn || !yAxisColumn) {
+    if (!canRunVisualization) {
       return;
     }
 
@@ -648,6 +693,7 @@ function AnalyticsPage({ token, selectedDataset }) {
             onChange={(event) => setXAxisColumn(event.target.value)}
             disabled={!selectedDataset || isStreaming}
           >
+            {!hasColumns && <option value="">No columns available</option>}
             {columns.map((column) => (
               <option key={column.name} value={column.name}>{column.name}</option>
             ))}
@@ -659,9 +705,10 @@ function AnalyticsPage({ token, selectedDataset }) {
             className="form-select form-select-sm mb-4"
             value={yAxisColumn}
             onChange={(event) => setYAxisColumn(event.target.value)}
-            disabled={!selectedDataset || isStreaming}
+            disabled={!selectedDataset || !hasNumericColumns || isStreaming}
           >
-            {(numericColumns.length > 0 ? numericColumns : columns).map((column) => (
+            {!hasNumericColumns && <option value="">No numeric columns available</option>}
+            {numericColumns.map((column) => (
               <option key={column.name} value={column.name}>{column.name}</option>
             ))}
           </select>
@@ -725,6 +772,11 @@ function AnalyticsPage({ token, selectedDataset }) {
           <hr />
 
           <div className="d-grid gap-2">
+            {validationMessage && (
+              <div className="alert alert-warning py-2 small mb-1" role="alert">
+                {validationMessage}
+              </div>
+            )}
             <button
               type="button"
               className="btn btn-dark btn-sm"
@@ -757,6 +809,30 @@ function AnalyticsPage({ token, selectedDataset }) {
         </PageHeader>
 
         {job.error && <div className="alert alert-danger">{job.error}</div>}
+        {job.status === 'Canceled' && (
+          <div className="alert alert-secondary">The visualization job was canceled before completion.</div>
+        )}
+        {!selectedDataset && (
+          <EmptyState
+            icon="bi-database"
+            title="No dataset selected"
+            description="Upload or select a dataset before running analytics."
+          />
+        )}
+        {selectedDataset && !hasColumns && (
+          <EmptyState
+            icon="bi-columns-gap"
+            title="Dataset columns are unavailable"
+            description="Refresh the dataset list or upload a file with a detectable header/schema."
+          />
+        )}
+        {selectedDataset && hasColumns && !hasNumericColumns && (
+          <EmptyState
+            icon="bi-123"
+            title="No numeric metric column detected"
+            description="Visualization requires at least one numeric column for the y-axis metric."
+          />
+        )}
 
         <div className="card border-0 shadow-sm mb-4">
           <div className="card-body">
@@ -764,7 +840,7 @@ function AnalyticsPage({ token, selectedDataset }) {
               <div>
                 <h3 className="h6 mb-1">Visualization Job</h3>
                 <div className="small text-secondary">
-                  {job.stage} · {job.processedRecords.toLocaleString()} / {job.totalRecords?.toLocaleString?.() ?? 'unknown'} records
+                  {job.stage} · {formatRecordProgress(job)}
                 </div>
               </div>
               <div className="small text-secondary text-end">
@@ -776,16 +852,35 @@ function AnalyticsPage({ token, selectedDataset }) {
                 {job.progressPercent}%
               </div>
             </div>
+            <div className="d-flex flex-wrap justify-content-between gap-2 small text-secondary mt-2">
+              <span>{job.points.length.toLocaleString()} points streamed</span>
+              <span>{getJobStatusHint(job.status)}</span>
+            </div>
           </div>
         </div>
 
         <div className="card border-0 shadow-sm mb-4">
           <div className="card-body">
-            <DatasetChart
-              chartType={chartType}
-              points={job.points}
-              yAxisColumn={yAxisColumn || 'Value'}
-            />
+            <div className="chart-shell">
+              {job.points.length > 0 && (
+                <DatasetChart
+                  chartType={chartType}
+                  points={job.points}
+                  yAxisColumn={yAxisColumn || 'Value'}
+                />
+              )}
+              {job.points.length === 0 && (
+                <div className="chart-empty-state">
+                  <i className="bi bi-graph-up" aria-hidden="true" />
+                  <h3 className="h6 mb-1">No streamed points yet</h3>
+                  <p className="small text-secondary mb-0">
+                    {isStreaming
+                      ? 'The server is preparing the first chart points.'
+                      : 'Run a visualization to stream chart points from the backend.'}
+                  </p>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -828,6 +923,18 @@ function MetricSwitch({ id, label, checked, onChange, muted = false }) {
   );
 }
 
+function EmptyState({ icon, title, description }) {
+  return (
+    <div className="empty-state bg-white border rounded-3 shadow-sm mb-4">
+      <i className={`bi ${icon}`} aria-hidden="true" />
+      <div>
+        <h3 className="h6 mb-1">{title}</h3>
+        <p className="text-secondary small mb-0">{description}</p>
+      </div>
+    </div>
+  );
+}
+
 function DatasetChart({ chartType, points, yAxisColumn }) {
   const chartRef = useRef(null);
 
@@ -836,67 +943,113 @@ function DatasetChart({ chartType, points, yAxisColumn }) {
       return undefined;
     }
 
-    const chart = echarts.init(chartRef.current);
-    chart.setOption({
-      color: ['#0d6efd', '#00b894'],
-      tooltip: { trigger: 'axis' },
-      legend: { bottom: 0 },
-      grid: { left: 48, right: 24, top: 24, bottom: 56 },
-      xAxis: {
-        type: 'category',
-        boundaryGap: false,
-        data: points.map((point) => point.x),
-      },
-      yAxis: {
-        type: 'value',
-        splitLine: { lineStyle: { type: 'dashed' } },
-      },
-      series: [
-        {
-          name: yAxisColumn,
-          type: chartType,
-          showSymbol: true,
-          symbolSize: 6,
-          data: points.map((point) => point.y),
+    let chart;
+    let isDisposed = false;
+
+    import('./charts/echartsRuntime.js').then(({ initChart }) => {
+      if (isDisposed || !chartRef.current) {
+        return;
+      }
+
+      chart = initChart(chartRef.current);
+      chart.setOption({
+        color: ['#0d6efd', '#00b894'],
+        tooltip: { trigger: 'axis' },
+        legend: { bottom: 0 },
+        grid: { left: 48, right: 24, top: 24, bottom: 56 },
+        xAxis: {
+          type: 'category',
+          boundaryGap: false,
+          data: points.map((point) => point.x),
         },
-      ],
+        yAxis: {
+          type: 'value',
+          splitLine: { lineStyle: { type: 'dashed' } },
+        },
+        series: [
+          {
+            name: yAxisColumn,
+            type: chartType,
+            showSymbol: true,
+            symbolSize: 6,
+            data: points.map((point) => point.y),
+          },
+        ],
+      });
     });
 
-    const handleResize = () => chart.resize();
+    const handleResize = () => chart?.resize();
     window.addEventListener('resize', handleResize);
 
     return () => {
+      isDisposed = true;
       window.removeEventListener('resize', handleResize);
-      chart.dispose();
+      chart?.dispose();
     };
   }, [chartType, points, yAxisColumn]);
 
   return <div ref={chartRef} className="chart-canvas" role="img" aria-label="Dataset line chart" />;
 }
 
-function SettingsPage() {
-  const [nullHandling, setNullHandling] = useState('Drop');
+function SettingsPage({ settings, onSave }) {
+  const [draft, setDraft] = useState(settings);
+  const [savedMessage, setSavedMessage] = useState('');
+
+  useEffect(() => {
+    setDraft(settings);
+  }, [settings]);
+
+  function updateDraft(field, value) {
+    setDraft((current) => ({
+      ...current,
+      [field]: value,
+    }));
+    setSavedMessage('');
+  }
+
+  function handleSubmit(event) {
+    event.preventDefault();
+    onSave(draft);
+    setSavedMessage('Default processing settings were saved.');
+  }
+
+  function handleCancel() {
+    setDraft(settings);
+    setSavedMessage('');
+  }
+
+  function handleReset() {
+    setDraft(defaultProcessingSettings);
+    setSavedMessage('');
+  }
 
   return (
     <section className="settings-page">
       <PageHeader
         title="Data Preprocessing & Aggregation Configuration"
-        description="Configure server-side processing pipelines for performance and accuracy."
+        description="Configure default options used when new visualization jobs are created."
       />
 
-      <div className="vstack gap-4">
+      {savedMessage && <div className="alert alert-success">{savedMessage}</div>}
+
+      <form className="vstack gap-4" onSubmit={handleSubmit}>
         <div className="card border-0 shadow-sm">
           <div className="card-body p-4">
             <h3 className="h6">Server-Side Binned Aggregation Rules</h3>
             <p className="text-secondary small">
               Control data reduction step size to prevent browser runtime crashes and optimize rendering.
             </p>
-            <label htmlFor="binSize" className="form-label fw-semibold">Data Reduction Step Size</label>
-            <select id="binSize" className="form-select" defaultValue="100">
-              <option value="25">Fine aggregation</option>
-              <option value="100">Balanced aggregation</option>
-              <option value="500">Hourly aggregation</option>
-              <option value="1000">High-density aggregation</option>
+            <label htmlFor="settingsBinSize" className="form-label fw-semibold">Data Reduction Step Size</label>
+            <select
+              id="settingsBinSize"
+              className="form-select"
+              value={draft.binSize}
+              onChange={(event) => updateDraft('binSize', Number(event.target.value))}
+            >
+              <option value="25">Fine aggregation (25 records per bin)</option>
+              <option value="100">Balanced aggregation (100 records per bin)</option>
+              <option value="500">High-density aggregation (500 records per bin)</option>
+              <option value="1000">Maximum reduction (1000 records per bin)</option>
             </select>
             <div className="form-text">Higher aggregation intervals reduce data density for large datasets.</div>
           </div>
@@ -913,34 +1066,78 @@ function SettingsPage() {
                 title="Ignore/Exclude records"
                 description="Remove all records containing null values from the dataset."
                 value="Drop"
-                checked={nullHandling === 'Drop'}
-                onChange={setNullHandling}
+                checked={draft.nullHandlingMode === 'Drop'}
+                onChange={(value) => updateDraft('nullHandlingMode', value)}
               />
               <NullHandlingOption
                 id="mean"
                 title="Fill with mean values"
                 description="Replace null numeric values with the calculated column mean."
                 value="FillWithMean"
-                checked={nullHandling === 'FillWithMean'}
-                onChange={setNullHandling}
+                checked={draft.nullHandlingMode === 'FillWithMean'}
+                onChange={(value) => updateDraft('nullHandlingMode', value)}
               />
               <NullHandlingOption
                 id="interpolate"
                 title="Interpolate via surrounding markers"
-                description="Calculate missing values using nearby points. Best for time-series data."
+                description="Calculate missing values using linear interpolation between numeric neighbors."
                 value="Interpolate"
-                checked={nullHandling === 'Interpolate'}
-                onChange={setNullHandling}
+                checked={draft.nullHandlingMode === 'Interpolate'}
+                onChange={(value) => updateDraft('nullHandlingMode', value)}
               />
             </div>
           </div>
         </div>
-      </div>
 
-      <div className="d-flex justify-content-end gap-2 mt-4">
-        <button type="button" className="btn btn-outline-secondary px-4">Cancel</button>
-        <button type="button" className="btn btn-dark px-4">Apply Configuration Changes</button>
-      </div>
+        <div className="card border-0 shadow-sm">
+          <div className="card-body p-4">
+            <h3 className="h6">Normalization and Chart Defaults</h3>
+            <p className="text-secondary small">
+              Choose the default numeric normalization and chart type for new analytics runs.
+            </p>
+            <div className="row g-3">
+              <div className="col-md-6">
+                <label className="form-label fw-semibold" htmlFor="settingsNormalizationMode">Normalization</label>
+                <select
+                  id="settingsNormalizationMode"
+                  className="form-select"
+                  value={draft.normalizationMode}
+                  onChange={(event) => updateDraft('normalizationMode', event.target.value)}
+                >
+                  <option value="None">None</option>
+                  <option value="MinMax">Min-Max</option>
+                  <option value="ZScore">Z-Score</option>
+                </select>
+              </div>
+              <div className="col-md-6">
+                <label className="form-label fw-semibold" htmlFor="settingsChartType">Chart Type</label>
+                <select
+                  id="settingsChartType"
+                  className="form-select"
+                  value={draft.chartType}
+                  onChange={(event) => updateDraft('chartType', event.target.value)}
+                >
+                  <option value="line">Line Chart</option>
+                  <option value="bar">Bar Chart</option>
+                  <option value="scatter">Scatter Plot</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="d-flex flex-wrap justify-content-end gap-2">
+          <button type="button" className="btn btn-outline-secondary px-4" onClick={handleCancel}>
+            Cancel
+          </button>
+          <button type="button" className="btn btn-outline-secondary px-4" onClick={handleReset}>
+            Reset to Defaults
+          </button>
+          <button type="submit" className="btn btn-dark px-4">
+            Apply Configuration Changes
+          </button>
+        </div>
+      </form>
     </section>
   );
 }
@@ -1014,6 +1211,62 @@ function createRunningJobState(totalRecords) {
     stage: 'Queued',
     totalRecords,
   };
+}
+
+function getVisualizationValidationMessage({
+  selectedDataset,
+  hasColumns,
+  hasNumericColumns,
+  datasetIsReady,
+  xAxisColumn,
+  yAxisColumn,
+}) {
+  if (!selectedDataset) {
+    return 'Select a dataset before running analytics.';
+  }
+
+  if (!datasetIsReady) {
+    return `Dataset status is ${selectedDataset.status}; wait until it is Ready.`;
+  }
+
+  if (!hasColumns) {
+    return 'This dataset does not expose any columns yet.';
+  }
+
+  if (!hasNumericColumns) {
+    return 'Select a dataset with at least one numeric column.';
+  }
+
+  if (!xAxisColumn || !yAxisColumn) {
+    return 'Select both x-axis and y-axis columns.';
+  }
+
+  return '';
+}
+
+function formatRecordProgress(job) {
+  const totalRecords = job.totalRecords?.toLocaleString?.() ?? 'unknown';
+  return `${job.processedRecords.toLocaleString()} / ${totalRecords} records`;
+}
+
+function getJobStatusHint(status) {
+  if (status === 'Completed') {
+    return 'Stream completed';
+  }
+
+  if (status === 'Failed') {
+    return 'Review the error message and retry';
+  }
+
+  if (status === 'Canceled') {
+    return 'Run again when ready';
+  }
+
+  if (status === 'Running' || status === 'Queued') {
+    return 'Waiting for streamed updates';
+  }
+
+  return 'Ready to run';
 }
 
 function applyStreamEvent(current, streamEvent) {

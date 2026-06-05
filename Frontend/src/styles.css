@@ -64,6 +64,40 @@ body {
   min-height: 360px;
 }
 
+.chart-shell {
+  position: relative;
+  min-height: 360px;
+}
+
+.chart-empty-state {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 0.25rem;
+  padding: 1rem;
+  text-align: center;
+  pointer-events: none;
+}
+
+.chart-empty-state .bi {
+  color: #6c757d;
+  font-size: 2rem;
+}
+
+.empty-state {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 1rem 1.25rem;
+}
+
+.empty-state .bi {
+  color: #6c757d;
+  font-size: 1.5rem;
+}
+
 .settings-page {
   width: min(820px, 100%);
   margin: 0 auto;

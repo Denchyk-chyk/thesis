@@ -4,6 +4,12 @@ namespace BDFleVi.Application.Preprocessing;
 
 internal static class DatasetValue
 {
+    public static double GetNumber(object? value)
+    {
+        TryGetNumber(value, out var number);
+        return number;
+    }
+
     public static bool TryGetNumber(object? value, out double number)
     {
         switch (value)
