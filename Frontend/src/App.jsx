@@ -1,15 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as echarts from 'echarts';
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:5255';
-
-const datasets = [
-  { id: 'customer-2026', name: 'customer_data_2026.csv', size: '2.4 MB', date: 'May 18, 2026', status: 'Ready', badge: 'success' },
-  { id: 'sales-metrics', name: 'sales_metrics.json', size: '1.8 MB', date: 'May 19, 2026', status: 'Processing', badge: 'primary' },
-  { id: 'inventory-report', name: 'inventory_report.csv', size: '5.2 MB', date: 'May 20, 2026', status: 'Queued', badge: 'warning' },
-  { id: 'user-analytics', name: 'user_analytics_q1.json', size: '3.1 MB', date: 'May 15, 2026', status: 'Ready', badge: 'success' },
-  { id: 'financial-summary', name: 'financial_summary.csv', size: '876 KB', date: 'May 12, 2026', status: 'Ready', badge: 'success' },
-];
+const apiBasePath = `${apiBaseUrl}/api/v1`;
+const authStorageKey = 'bdflevi.auth';
 
 const chartRows = [
   ['2026-05-01', 58, 51],
@@ -40,9 +34,105 @@ const navItems = [
   { id: 'settings', label: 'Settings', icon: 'bi-gear' },
 ];
 
+function readStoredAuth() {
+  try {
+    const stored = localStorage.getItem(authStorageKey);
+    return stored ? JSON.parse(stored) : null;
+  } catch {
+    localStorage.removeItem(authStorageKey);
+    return null;
+  }
+}
+
+async function readApiError(response) {
+  const fallback = `Request failed with status ${response.status}.`;
+  try {
+    const payload = await response.json();
+    return payload.detail || payload.title || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+async function apiFetch(path, { token, ...options } = {}) {
+  const headers = new Headers(options.headers);
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  const response = await fetch(`${apiBasePath}${path}`, {
+    ...options,
+    headers,
+  });
+
+  if (!response.ok) {
+    throw new Error(await readApiError(response));
+  }
+
+  if (response.status === 204) {
+    return null;
+  }
+
+  return response.json();
+}
+
 export default function App() {
+  const [auth, setAuth] = useState(() => readStoredAuth());
   const [activePage, setActivePage] = useState('datasets');
-  const [selectedDataset, setSelectedDataset] = useState(datasets[0]);
+  const [datasets, setDatasets] = useState([]);
+  const [selectedDatasetId, setSelectedDatasetId] = useState(null);
+  const [datasetsLoading, setDatasetsLoading] = useState(false);
+  const [datasetsError, setDatasetsError] = useState('');
+
+  const selectedDataset = useMemo(
+    () => datasets.find((dataset) => dataset.id === selectedDatasetId) ?? datasets[0] ?? null,
+    [datasets, selectedDatasetId],
+  );
+
+  const handleAuth = useCallback((nextAuth) => {
+    localStorage.setItem(authStorageKey, JSON.stringify(nextAuth));
+    setAuth(nextAuth);
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    localStorage.removeItem(authStorageKey);
+    setAuth(null);
+    setDatasets([]);
+    setSelectedDatasetId(null);
+    setActivePage('datasets');
+  }, []);
+
+  const loadDatasets = useCallback(async () => {
+    if (!auth?.accessToken) {
+      return;
+    }
+
+    setDatasetsLoading(true);
+    setDatasetsError('');
+    try {
+      const result = await apiFetch('/datasets', { token: auth.accessToken });
+      setDatasets(result);
+      setSelectedDatasetId((current) => {
+        if (current && result.some((dataset) => dataset.id === current)) {
+          return current;
+        }
+
+        return result[0]?.id ?? null;
+      });
+    } catch (error) {
+      setDatasetsError(error.message);
+    } finally {
+      setDatasetsLoading(false);
+    }
+  }, [auth?.accessToken]);
+
+  useEffect(() => {
+    loadDatasets();
+  }, [loadDatasets]);
+
+  if (!auth) {
+    return <AuthPage onAuthenticated={handleAuth} />;
+  }
 
   return (
     <div className="app-layout bg-body-tertiary">
@@ -64,22 +154,143 @@ export default function App() {
             </button>
           ))}
         </nav>
+        <div className="mt-auto p-3 border-top">
+          <div className="small text-secondary text-truncate">{auth.user.email}</div>
+          <button type="button" className="btn btn-outline-secondary btn-sm w-100 mt-2" onClick={handleLogout}>
+            Sign out
+          </button>
+        </div>
       </aside>
 
       <main className="content-area">
         {activePage === 'datasets' && (
           <DatasetsPage
+            token={auth.accessToken}
+            datasets={datasets}
             selectedDataset={selectedDataset}
+            isLoading={datasetsLoading}
+            error={datasetsError}
+            onRefresh={loadDatasets}
+            onSelectDataset={(dataset) => setSelectedDatasetId(dataset.id)}
             onAnalyze={(dataset) => {
-              setSelectedDataset(dataset);
+              setSelectedDatasetId(dataset.id);
               setActivePage('analytics');
             }}
           />
         )}
-        {activePage === 'analytics' && <AnalyticsPage selectedDataset={selectedDataset} />}
+        {activePage === 'analytics' && (
+          <AnalyticsPage token={auth.accessToken} selectedDataset={selectedDataset} />
+        )}
         {activePage === 'settings' && <SettingsPage />}
       </main>
     </div>
+  );
+}
+
+function AuthPage({ onAuthenticated }) {
+  const [mode, setMode] = useState('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    setIsSubmitting(true);
+    setError('');
+
+    try {
+      const payload = mode === 'register'
+        ? { email, password, displayName }
+        : { email, password };
+      const result = await apiFetch(`/auth/${mode === 'register' ? 'register' : 'login'}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      onAuthenticated(result);
+    } catch (submitError) {
+      setError(submitError.message);
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  return (
+    <main className="auth-page bg-body-tertiary">
+      <section className="card border-0 shadow-sm auth-card">
+        <div className="card-body p-4 p-lg-5">
+          <p className="text-primary fw-semibold mb-2">Big Data Flexible Visualizer</p>
+          <h1 className="h3 mb-2">Welcome to BDFleVi</h1>
+          <p className="text-secondary mb-4">Sign in to upload datasets and prepare visualizations.</p>
+
+          <div className="btn-group w-100 mb-4" role="group" aria-label="Authentication mode">
+            <button
+              type="button"
+              className={`btn ${mode === 'login' ? 'btn-dark' : 'btn-outline-secondary'}`}
+              onClick={() => setMode('login')}
+            >
+              Login
+            </button>
+            <button
+              type="button"
+              className={`btn ${mode === 'register' ? 'btn-dark' : 'btn-outline-secondary'}`}
+              onClick={() => setMode('register')}
+            >
+              Register
+            </button>
+          </div>
+
+          {error && <div className="alert alert-danger py-2">{error}</div>}
+
+          <form className="vstack gap-3" onSubmit={handleSubmit}>
+            {mode === 'register' && (
+              <div>
+                <label className="form-label fw-semibold" htmlFor="displayName">Display Name</label>
+                <input
+                  id="displayName"
+                  className="form-control"
+                  value={displayName}
+                  onChange={(event) => setDisplayName(event.target.value)}
+                  placeholder="Test User"
+                  required
+                />
+              </div>
+            )}
+            <div>
+              <label className="form-label fw-semibold" htmlFor="email">Email</label>
+              <input
+                id="email"
+                className="form-control"
+                type="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                placeholder="user@example.com"
+                required
+              />
+            </div>
+            <div>
+              <label className="form-label fw-semibold" htmlFor="password">Password</label>
+              <input
+                id="password"
+                className="form-control"
+                type="password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="Password123!"
+                minLength={8}
+                required
+              />
+            </div>
+            <button type="submit" className="btn btn-dark" disabled={isSubmitting}>
+              {isSubmitting && <span className="spinner-border spinner-border-sm me-2" aria-hidden="true" />}
+              {mode === 'register' ? 'Create Account' : 'Login'}
+            </button>
+          </form>
+        </div>
+      </section>
+    </main>
   );
 }
 
@@ -95,14 +306,89 @@ function PageHeader({ title, description, children }) {
   );
 }
 
-function DatasetsPage({ selectedDataset, onAnalyze }) {
+function DatasetsPage({
+  token,
+  datasets,
+  selectedDataset,
+  isLoading,
+  error,
+  onRefresh,
+  onSelectDataset,
+  onAnalyze,
+}) {
+  const fileInputRef = useRef(null);
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [uploadError, setUploadError] = useState('');
+  const [isUploading, setIsUploading] = useState(false);
+  const [deletingDatasetId, setDeletingDatasetId] = useState(null);
+
+  async function uploadFile(file) {
+    if (!file) {
+      return;
+    }
+
+    setSelectedFile(file);
+    setIsUploading(true);
+    setUploadError('');
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    try {
+      await apiFetch('/datasets', {
+        method: 'POST',
+        token,
+        body: formData,
+      });
+      await onRefresh();
+      setSelectedFile(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    } catch (uploadFailure) {
+      setUploadError(uploadFailure.message);
+    } finally {
+      setIsUploading(false);
+    }
+  }
+
+  async function handleDelete(datasetId) {
+    setDeletingDatasetId(datasetId);
+    try {
+      await apiFetch(`/datasets/${datasetId}`, {
+        method: 'DELETE',
+        token,
+      });
+      await onRefresh();
+    } catch (deleteFailure) {
+      setUploadError(deleteFailure.message);
+    } finally {
+      setDeletingDatasetId(null);
+    }
+  }
+
   return (
     <section>
       <PageHeader title="Datasets" description="Upload, review, and manage data files before analysis.">
-        <span className="badge text-bg-light border">API {apiBaseUrl}/api/v1</span>
+        <div className="d-flex gap-2">
+          <button type="button" className="btn btn-outline-secondary btn-sm" onClick={onRefresh} disabled={isLoading}>
+            <i className="bi bi-arrow-clockwise me-1" aria-hidden="true" />
+            Refresh
+          </button>
+          <span className="badge text-bg-light border align-self-center">API {apiBasePath}</span>
+        </div>
       </PageHeader>
 
-      <div className="upload-zone bg-white rounded-3 border border-2 border-dashed p-5 text-center mb-4">
+      {(error || uploadError) && <div className="alert alert-danger">{error || uploadError}</div>}
+
+      <div
+        className="upload-zone bg-white rounded-3 border border-2 border-dashed p-5 text-center mb-4"
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => {
+          event.preventDefault();
+          uploadFile(event.dataTransfer.files?.[0]);
+        }}
+      >
         <div className="upload-icon rounded-circle bg-body-tertiary mx-auto mb-3">
           <i className="bi bi-upload" aria-hidden="true" />
         </div>
@@ -110,7 +396,23 @@ function DatasetsPage({ selectedDataset, onAnalyze }) {
         <p className="text-secondary small mb-3">
           Drag and drop a CSV or JSON file here, or select it from your device.
         </p>
-        <button type="button" className="btn btn-dark btn-sm px-4">Select File</button>
+        {selectedFile && <p className="small fw-semibold mb-3">{selectedFile.name}</p>}
+        <input
+          ref={fileInputRef}
+          className="visually-hidden"
+          type="file"
+          accept=".csv,.json,text/csv,application/json"
+          onChange={(event) => uploadFile(event.target.files?.[0])}
+        />
+        <button
+          type="button"
+          className="btn btn-dark btn-sm px-4"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={isUploading}
+        >
+          {isUploading && <span className="spinner-border spinner-border-sm me-2" aria-hidden="true" />}
+          Select File
+        </button>
       </div>
 
       <div className="card border-0 shadow-sm">
@@ -119,28 +421,58 @@ function DatasetsPage({ selectedDataset, onAnalyze }) {
             <thead className="table-light">
               <tr>
                 <th scope="col">Dataset Name</th>
-                <th scope="col">Size</th>
+                <th scope="col">Format</th>
+                <th scope="col">Records</th>
                 <th scope="col">Upload Date</th>
                 <th scope="col">Server Processing Status</th>
                 <th scope="col" className="text-end">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {datasets.map((dataset) => (
-                <tr key={dataset.id} className={dataset.id === selectedDataset.id ? 'table-active' : undefined}>
-                  <td className="fw-semibold">{dataset.name}</td>
-                  <td className="text-secondary">{dataset.size}</td>
-                  <td className="text-secondary">{dataset.date}</td>
+              {isLoading && (
+                <tr>
+                  <td colSpan="6" className="text-center text-secondary py-4">
+                    <span className="spinner-border spinner-border-sm me-2" aria-hidden="true" />
+                    Loading datasets
+                  </td>
+                </tr>
+              )}
+              {!isLoading && datasets.length === 0 && (
+                <tr>
+                  <td colSpan="6" className="text-center text-secondary py-4">
+                    No datasets yet. Upload a CSV or JSON file to begin.
+                  </td>
+                </tr>
+              )}
+              {!isLoading && datasets.map((dataset) => (
+                <tr key={dataset.id} className={dataset.id === selectedDataset?.id ? 'table-active' : undefined}>
+                  <td className="fw-semibold">
+                    <button type="button" className="btn btn-link p-0 text-body text-decoration-none fw-semibold" onClick={() => onSelectDataset(dataset)}>
+                      {dataset.fileName}
+                    </button>
+                  </td>
+                  <td className="text-secondary">{dataset.format}</td>
+                  <td className="text-secondary">{dataset.recordCount.toLocaleString()}</td>
+                  <td className="text-secondary">{formatDate(dataset.createdAt)}</td>
                   <td>
-                    {dataset.status === 'Processing' && (
-                      <span className="spinner-border spinner-border-sm text-secondary me-2" aria-hidden="true" />
-                    )}
-                    <span className={`badge rounded-pill text-bg-${dataset.badge}`}>{dataset.status}</span>
+                    <span className={`badge rounded-pill text-bg-${statusBadge(dataset.status)}`}>
+                      {dataset.status}
+                    </span>
                   </td>
                   <td className="text-end">
-                    <button type="button" className="btn btn-link btn-sm text-decoration-none" onClick={() => onAnalyze(dataset)}>
-                      Analyze
-                    </button>
+                    <div className="btn-group btn-group-sm">
+                      <button type="button" className="btn btn-outline-primary" onClick={() => onAnalyze(dataset)}>
+                        Analyze
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline-danger"
+                        onClick={() => handleDelete(dataset.id)}
+                        disabled={deletingDatasetId === dataset.id}
+                      >
+                        {deletingDatasetId === dataset.id ? 'Deleting' : 'Delete'}
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -152,12 +484,134 @@ function DatasetsPage({ selectedDataset, onAnalyze }) {
   );
 }
 
-function AnalyticsPage({ selectedDataset }) {
+function AnalyticsPage({ token, selectedDataset }) {
   const [viewMode, setViewMode] = useState('aggregated');
-  const [showPrimary, setShowPrimary] = useState(true);
-  const [showSecondary, setShowSecondary] = useState(true);
+  const [chartType, setChartType] = useState('line');
+  const [nullHandlingMode, setNullHandlingMode] = useState('Drop');
+  const [normalizationMode, setNormalizationMode] = useState('None');
+  const [binSize, setBinSize] = useState(100);
+  const [xAxisColumn, setXAxisColumn] = useState('');
+  const [yAxisColumn, setYAxisColumn] = useState('');
   const [categories, setCategories] = useState({ categoryA: true, categoryB: true, categoryC: true });
-  const visibleSeries = useMemo(() => ({ primary: showPrimary, secondary: showSecondary }), [showPrimary, showSecondary]);
+  const [job, setJob] = useState(createEmptyJobState());
+  const [isStreaming, setIsStreaming] = useState(false);
+  const streamAbortRef = useRef(null);
+
+  const columns = selectedDataset?.columns ?? [];
+  const numericColumns = useMemo(
+    () => columns.filter((column) => column.type === 'Number'),
+    [columns],
+  );
+  const canRunVisualization = Boolean(selectedDataset && xAxisColumn && yAxisColumn && !isStreaming);
+
+  useEffect(() => {
+    if (!selectedDataset) {
+      setXAxisColumn('');
+      setYAxisColumn('');
+      setJob(createEmptyJobState());
+      return;
+    }
+
+    const nextXAxis = selectedDataset.columns?.[0]?.name ?? '';
+    const nextYAxis = selectedDataset.columns?.find((column) => column.type === 'Number')?.name
+      ?? selectedDataset.columns?.[1]?.name
+      ?? selectedDataset.columns?.[0]?.name
+      ?? '';
+
+    setXAxisColumn(nextXAxis);
+    setYAxisColumn(nextYAxis);
+    setJob(createEmptyJobState());
+  }, [selectedDataset?.id]);
+
+  useEffect(() => () => {
+    streamAbortRef.current?.abort();
+  }, []);
+
+  async function runVisualization() {
+    if (!selectedDataset || !xAxisColumn || !yAxisColumn) {
+      return;
+    }
+
+    streamAbortRef.current?.abort();
+    const abortController = new AbortController();
+    streamAbortRef.current = abortController;
+    setIsStreaming(true);
+    setJob(createRunningJobState(selectedDataset.recordCount));
+
+    try {
+      const created = await apiFetch('/visualizations', {
+        method: 'POST',
+        token,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          datasetId: selectedDataset.id,
+          options: {
+            nullHandlingMode,
+            normalizationMode,
+            binSize: Number(binSize),
+            xAxisColumn,
+            yAxisColumn,
+            filters: [],
+          },
+        }),
+      });
+
+      setJob((current) => ({
+        ...current,
+        jobId: created.jobId,
+        status: created.status,
+        stage: 'Queued',
+      }));
+
+      await readVisualizationStream(created.streamUrl, token, abortController.signal, (streamEvent) => {
+        setJob((current) => applyStreamEvent(current, streamEvent));
+      });
+    } catch (error) {
+      if (abortController.signal.aborted) {
+        return;
+      }
+
+      setJob((current) => ({
+        ...current,
+        status: 'Failed',
+        stage: 'Failed',
+        error: error.message,
+      }));
+    } finally {
+      if (streamAbortRef.current === abortController) {
+        streamAbortRef.current = null;
+      }
+      setIsStreaming(false);
+    }
+  }
+
+  async function cancelVisualization() {
+    if (!job.jobId) {
+      streamAbortRef.current?.abort();
+      setIsStreaming(false);
+      return;
+    }
+
+    try {
+      await apiFetch(`/visualizations/${job.jobId}/cancel`, {
+        method: 'POST',
+        token,
+      });
+    } catch (error) {
+      setJob((current) => ({
+        ...current,
+        error: error.message,
+      }));
+    } finally {
+      streamAbortRef.current?.abort();
+      setJob((current) => ({
+        ...current,
+        status: current.status === 'Completed' ? current.status : 'Canceled',
+        stage: current.stage === 'Completed' ? current.stage : 'Canceled',
+      }));
+      setIsStreaming(false);
+    }
+  }
 
   return (
     <section className="analytics-grid">
@@ -174,15 +628,81 @@ function AnalyticsPage({ selectedDataset }) {
           </div>
 
           <label className="form-label fw-semibold" htmlFor="chartType">Chart Type</label>
-          <select id="chartType" className="form-select form-select-sm mb-4" defaultValue="line">
+          <select
+            id="chartType"
+            className="form-select form-select-sm mb-4"
+            value={chartType}
+            onChange={(event) => setChartType(event.target.value)}
+          >
             <option value="line">Line Chart</option>
             <option value="bar">Bar Chart</option>
             <option value="scatter">Scatter Plot</option>
           </select>
 
-          <h2 className="h6 mb-3">Display Metrics</h2>
-          <MetricSwitch id="primaryMetric" label="Primary Metric" checked={showPrimary} onChange={setShowPrimary} />
-          <MetricSwitch id="secondaryMetric" label="Secondary Metric" checked={showSecondary} onChange={setShowSecondary} />
+          <h2 className="h6 mb-3">Data Mapping</h2>
+          <label className="form-label fw-semibold" htmlFor="xAxisColumn">X-Axis Column</label>
+          <select
+            id="xAxisColumn"
+            className="form-select form-select-sm mb-3"
+            value={xAxisColumn}
+            onChange={(event) => setXAxisColumn(event.target.value)}
+            disabled={!selectedDataset || isStreaming}
+          >
+            {columns.map((column) => (
+              <option key={column.name} value={column.name}>{column.name}</option>
+            ))}
+          </select>
+
+          <label className="form-label fw-semibold" htmlFor="yAxisColumn">Y-Axis Column</label>
+          <select
+            id="yAxisColumn"
+            className="form-select form-select-sm mb-4"
+            value={yAxisColumn}
+            onChange={(event) => setYAxisColumn(event.target.value)}
+            disabled={!selectedDataset || isStreaming}
+          >
+            {(numericColumns.length > 0 ? numericColumns : columns).map((column) => (
+              <option key={column.name} value={column.name}>{column.name}</option>
+            ))}
+          </select>
+
+          <h2 className="h6 mb-3">Preprocessing</h2>
+          <label className="form-label fw-semibold" htmlFor="nullHandlingMode">Null Handling</label>
+          <select
+            id="nullHandlingMode"
+            className="form-select form-select-sm mb-3"
+            value={nullHandlingMode}
+            onChange={(event) => setNullHandlingMode(event.target.value)}
+            disabled={isStreaming}
+          >
+            <option value="Drop">Drop Records</option>
+            <option value="FillWithMean">Fill With Mean</option>
+            <option value="Interpolate">Interpolate</option>
+          </select>
+
+          <label className="form-label fw-semibold" htmlFor="normalizationMode">Normalization</label>
+          <select
+            id="normalizationMode"
+            className="form-select form-select-sm mb-3"
+            value={normalizationMode}
+            onChange={(event) => setNormalizationMode(event.target.value)}
+            disabled={isStreaming}
+          >
+            <option value="None">None</option>
+            <option value="MinMax">Min-Max</option>
+            <option value="ZScore">Z-Score</option>
+          </select>
+
+          <label className="form-label fw-semibold" htmlFor="binSize">Bin Size</label>
+          <input
+            id="binSize"
+            className="form-control form-control-sm mb-4"
+            type="number"
+            min="1"
+            value={binSize}
+            onChange={(event) => setBinSize(event.target.value)}
+            disabled={isStreaming}
+          />
 
           <hr />
 
@@ -204,18 +724,68 @@ function AnalyticsPage({ selectedDataset }) {
 
           <hr />
 
-          <MetricSwitch id="simulateError" label="Simulate Error" checked={false} onChange={() => {}} muted />
+          <div className="d-grid gap-2">
+            <button
+              type="button"
+              className="btn btn-dark btn-sm"
+              onClick={runVisualization}
+              disabled={!canRunVisualization}
+            >
+              {isStreaming && <span className="spinner-border spinner-border-sm me-2" aria-hidden="true" />}
+              Run Visualization
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline-secondary btn-sm"
+              onClick={cancelVisualization}
+              disabled={!isStreaming && job.status !== 'Running' && job.status !== 'Queued'}
+            >
+              Cancel Job
+            </button>
+          </div>
         </div>
       </aside>
 
       <div className="p-4 p-lg-5">
-        <PageHeader title="Analytics" description={`Visualizing ${selectedDataset.name} with server-side preprocessing.`}>
-          <span className="badge text-bg-success">Stream Ready</span>
+        <PageHeader
+          title="Analytics"
+          description={selectedDataset ? `Visualizing ${selectedDataset.fileName} with server-side preprocessing.` : 'Upload a dataset before running analytics.'}
+        >
+          <span className={`badge ${selectedDataset ? 'text-bg-success' : 'text-bg-secondary'}`}>
+            {job.status === 'Idle' ? (selectedDataset ? 'Dataset Selected' : 'No Dataset') : job.status}
+          </span>
         </PageHeader>
+
+        {job.error && <div className="alert alert-danger">{job.error}</div>}
 
         <div className="card border-0 shadow-sm mb-4">
           <div className="card-body">
-            <DatasetChart visibleSeries={visibleSeries} />
+            <div className="d-flex flex-wrap justify-content-between gap-2 mb-2">
+              <div>
+                <h3 className="h6 mb-1">Visualization Job</h3>
+                <div className="small text-secondary">
+                  {job.stage} · {job.processedRecords.toLocaleString()} / {job.totalRecords?.toLocaleString?.() ?? 'unknown'} records
+                </div>
+              </div>
+              <div className="small text-secondary text-end">
+                {job.jobId ? `Job ${job.jobId.slice(0, 8)}` : 'No active job'}
+              </div>
+            </div>
+            <div className="progress" role="progressbar" aria-label="Visualization progress" aria-valuenow={job.progressPercent} aria-valuemin="0" aria-valuemax="100">
+              <div className="progress-bar bg-dark" style={{ width: `${job.progressPercent}%` }}>
+                {job.progressPercent}%
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="card border-0 shadow-sm mb-4">
+          <div className="card-body">
+            <DatasetChart
+              chartType={chartType}
+              points={job.points}
+              yAxisColumn={yAxisColumn || 'Value'}
+            />
           </div>
         </div>
 
@@ -223,12 +793,14 @@ function AnalyticsPage({ selectedDataset }) {
           <div className="card-body">
             <div className="d-flex justify-content-between align-items-center mb-3">
               <h3 className="h6 mb-0">Timeline Zoom</h3>
-              <span className="small text-secondary">Showing 20 of 20 data points</span>
+              <span className="small text-secondary">
+                Showing {job.points.length.toLocaleString()} streamed data points
+              </span>
             </div>
-            <input className="form-range range-dark" type="range" min="1" max="20" defaultValue="20" />
+            <input className="form-range range-dark" type="range" min="1" max={Math.max(1, job.points.length)} value={Math.max(1, job.points.length)} readOnly />
             <div className="d-flex justify-content-between small text-secondary">
-              <span>2026-05-01</span>
-              <span>2026-05-20</span>
+              <span>{job.points[0]?.x ?? 'Start'}</span>
+              <span>{job.points[job.points.length - 1]?.x ?? 'End'}</span>
             </div>
           </div>
         </div>
@@ -256,7 +828,7 @@ function MetricSwitch({ id, label, checked, onChange, muted = false }) {
   );
 }
 
-function DatasetChart({ visibleSeries }) {
+function DatasetChart({ chartType, points, yAxisColumn }) {
   const chartRef = useRef(null);
 
   useEffect(() => {
@@ -273,28 +845,19 @@ function DatasetChart({ visibleSeries }) {
       xAxis: {
         type: 'category',
         boundaryGap: false,
-        data: chartRows.map(([date]) => date),
+        data: points.map((point) => point.x),
       },
       yAxis: {
         type: 'value',
-        min: 0,
-        max: 140,
         splitLine: { lineStyle: { type: 'dashed' } },
       },
       series: [
         {
-          name: 'Primary Metric',
-          type: 'line',
+          name: yAxisColumn,
+          type: chartType,
           showSymbol: true,
           symbolSize: 6,
-          data: visibleSeries.primary ? chartRows.map((row) => row[1]) : [],
-        },
-        {
-          name: 'Secondary Metric',
-          type: 'line',
-          showSymbol: true,
-          symbolSize: 6,
-          data: visibleSeries.secondary ? chartRows.map((row) => row[2]) : [],
+          data: points.map((point) => point.y),
         },
       ],
     });
@@ -306,7 +869,7 @@ function DatasetChart({ visibleSeries }) {
       window.removeEventListener('resize', handleResize);
       chart.dispose();
     };
-  }, [visibleSeries]);
+  }, [chartType, points, yAxisColumn]);
 
   return <div ref={chartRef} className="chart-canvas" role="img" aria-label="Dataset line chart" />;
 }
@@ -400,4 +963,125 @@ function NullHandlingOption({ id, title, description, value, checked, onChange }
       </span>
     </label>
   );
+}
+
+function statusBadge(status) {
+  if (status === 'Ready') {
+    return 'success';
+  }
+
+  if (status === 'Failed') {
+    return 'danger';
+  }
+
+  if (status === 'Processing') {
+    return 'primary';
+  }
+
+  return 'secondary';
+}
+
+function formatDate(value) {
+  if (!value) {
+    return 'Unknown';
+  }
+
+  return new Intl.DateTimeFormat('en', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  }).format(new Date(value));
+}
+
+function createEmptyJobState() {
+  return {
+    jobId: '',
+    status: 'Idle',
+    stage: 'NotStarted',
+    progressPercent: 0,
+    processedRecords: 0,
+    totalRecords: 0,
+    points: [],
+    metadata: null,
+    error: '',
+  };
+}
+
+function createRunningJobState(totalRecords) {
+  return {
+    ...createEmptyJobState(),
+    status: 'Queued',
+    stage: 'Queued',
+    totalRecords,
+  };
+}
+
+function applyStreamEvent(current, streamEvent) {
+  const next = {
+    ...current,
+    status: streamEvent.status ?? current.status,
+    stage: streamEvent.stage ?? current.stage,
+    progressPercent: streamEvent.progressPercent ?? current.progressPercent,
+    processedRecords: streamEvent.processedRecords ?? current.processedRecords,
+    totalRecords: streamEvent.totalRecords ?? current.totalRecords,
+    metadata: streamEvent.metadata ?? current.metadata,
+    error: streamEvent.error ?? current.error,
+  };
+
+  if (streamEvent.jobId) {
+    next.jobId = streamEvent.jobId;
+  }
+
+  if (streamEvent.point) {
+    next.points = [...current.points, streamEvent.point];
+  }
+
+  return next;
+}
+
+async function readVisualizationStream(streamUrl, token, signal, onEvent) {
+  const response = await fetch(new URL(streamUrl, apiBaseUrl), {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/x-ndjson',
+    },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(await readApiError(response));
+  }
+
+  if (!response.body) {
+    throw new Error('Visualization stream response body is not available.');
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.length === 0) {
+        continue;
+      }
+
+      onEvent(JSON.parse(trimmed));
+    }
+  }
+
+  buffer += decoder.decode();
+  if (buffer.trim().length > 0) {
+    onEvent(JSON.parse(buffer));
+  }
 }
