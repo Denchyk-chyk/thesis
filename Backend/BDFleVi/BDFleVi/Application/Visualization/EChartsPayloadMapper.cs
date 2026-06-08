@@ -18,22 +18,40 @@ public sealed class EChartsPayloadMapper : IEChartsPayloadMapper
             .Select(record => record.Values.GetValueOrDefault(options.XAxisColumn)?.ToString() ?? string.Empty)
             .ToArray();
 
-        var data = processedRecords
-            .Select(record =>
-            {
-                var value = record.Values.GetValueOrDefault(options.YAxisColumn);
-                return DatasetValue.TryGetNumber(value, out var number) ? number : (double?)null;
-            })
+        var series = GetYAxisColumns(options)
+            .Select(column => new ChartSeriesDto(
+                column,
+                options.ChartType,
+                processedRecords
+                    .Select(record => GetNumericValue(record, column))
+                    .ToArray()))
             .ToArray();
 
         return new VisualizationPayloadDto(
             datasetId,
             xAxis,
-            [new ChartSeriesDto(options.YAxisColumn, "line", data)],
+            series,
             new VisualizationMetadataDto(
                 sourceRecords.Count,
                 processedRecords.Count,
                 Math.Max(1, options.BinSize),
                 DateTimeOffset.UtcNow));
+    }
+
+    private static IReadOnlyCollection<string> GetYAxisColumns(PreprocessingOptionsDto options)
+    {
+        var configuredColumns = options.YAxisColumns
+            .Where(column => !string.IsNullOrWhiteSpace(column))
+            .Select(column => column.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        return configuredColumns.Length == 0 ? [options.YAxisColumn] : configuredColumns;
+    }
+
+    private static double? GetNumericValue(DatasetRecord record, string column)
+    {
+        var value = record.Values.GetValueOrDefault(column);
+        return DatasetValue.TryGetNumber(value, out var number) ? number : null;
     }
 }

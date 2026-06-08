@@ -28,5 +28,8 @@ public interface IVisualizationJobRepository
         long afterSequence,
         CancellationToken cancellationToken);
 
-    Task DeleteTerminalJobsOlderThanAsync(DateTimeOffset cutoff, CancellationToken cancellationToken);
+    Task<long> DeleteTerminalJobsOlderThanAsync(
+        DateTimeOffset cutoff,
+        int maxJobs,
+        CancellationToken cancellationToken);
 }

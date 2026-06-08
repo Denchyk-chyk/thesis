@@ -5,9 +5,11 @@ using BDFleVi.Application.Abstractions.Services;
 using BDFleVi.Application.Contracts.Datasets;
 using BDFleVi.Application.Contracts.Preprocessing;
 using BDFleVi.Application.Errors;
+using BDFleVi.Application.Security;
 using BDFleVi.Domain.Datasets;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace BDFleVi.Controllers;
 
@@ -38,6 +40,7 @@ public sealed class DatasetsController : ControllerBase
 
     [HttpPost]
     [Consumes("multipart/form-data")]
+    [EnableRateLimiting(RateLimitPolicyNames.Upload)]
     public async Task<ActionResult<DatasetUploadResult>> Upload(
         [FromForm] DatasetUploadForm? form,
         CancellationToken cancellationToken)

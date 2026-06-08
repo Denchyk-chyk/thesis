@@ -22,6 +22,14 @@ Authenticated endpoints require:
 Authorization: Bearer <accessToken>
 ```
 
+Security behavior:
+
+- Security headers are added to every response: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, and `Content-Security-Policy`.
+- Rate-limited endpoints return `429 Too Many Requests` with `code: "RateLimitExceeded"`.
+- Auth endpoints allow 10 requests per minute per client IP.
+- Dataset upload allows 5 requests per 5 minutes per client IP.
+- Visualization job creation allows 20 requests per minute per client IP.
+
 ## Common Types
 
 ### Error Response
@@ -46,6 +54,7 @@ ValidationFailed
 NotFound
 Forbidden
 Conflict
+RateLimitExceeded
 UnsupportedFormat
 InternalError
 ```
@@ -187,8 +196,14 @@ Response `200 OK`:
 
 Common errors:
 
-- `400 ValidationFailed`: missing fields or password shorter than 8 characters.
+- `400 ValidationFailed`: missing fields, invalid email, invalid display name, or weak password.
 - `409 Conflict`: email already exists.
+
+Password requirements:
+
+- 8 to 128 characters.
+- At least one uppercase letter, lowercase letter, digit, and symbol.
+- No whitespace.
 
 ### POST `/api/v1/auth/login`
 
@@ -208,6 +223,23 @@ Response `200 OK`: same shape as register.
 Common errors:
 
 - `400 ValidationFailed`: missing fields or invalid email/password.
+
+### POST `/api/v1/auth/refresh`
+
+Renews the access token for the currently authenticated user.
+
+Headers:
+
+```http
+Authorization: Bearer <accessToken>
+```
+
+Response `200 OK`: same shape as register.
+
+Common errors:
+
+- `401 Unauthorized`: missing, invalid, or expired token.
+- `403 Forbidden`: authenticated user no longer exists.
 
 ## Datasets
 
@@ -236,6 +268,11 @@ Upload constraints:
 
 - CSV uploads must use `.csv`.
 - JSON uploads must use `.json`.
+- File names must not contain path segments or invalid file name characters.
+- CSV uploads must use `text/csv`, `application/csv`, or `application/vnd.ms-excel`.
+- JSON uploads must use `application/json`, `text/json`, or an `application/*+json` content type.
+- JSON content must start with an object or array.
+- CSV content must not start with JSON object or array syntax.
 - Current MVP upload size limit is 25 MB.
 - Raw file is stored in backend file storage.
 - Parsed records are stored in MongoDB in batches.
@@ -407,6 +444,7 @@ Response `202 Accepted`:
 Common errors:
 
 - `400 ValidationFailed`: invalid preprocessing options.
+- `429 Too Many Requests`: visualization job creation rate limit exceeded.
 - `409 Conflict`: active visualization job limit exceeded.
 - `403 Forbidden`: dataset belongs to another user.
 - `404 NotFound`: dataset does not exist.
@@ -417,6 +455,30 @@ Lifecycle limits:
 - Active jobs are jobs with `Queued` or `Running` status.
 - Terminal jobs are jobs with `Completed`, `Failed`, or `Canceled` status.
 - Terminal jobs older than 7 days are eligible for backend cleanup.
+- Cleanup runs in the background every 60 minutes by default.
+- Cleanup deletes jobs in batches of up to 500 jobs by default.
+- Cleanup deletes expired terminal jobs and their persisted stream events together.
+- `RetentionDays <= 0` disables automatic cleanup.
+
+## Development Maintenance
+
+These endpoints are hidden from OpenAPI and available only in `Development`.
+
+### DELETE `/api/v1/development/maintenance/smoke-users`
+
+Deletes users whose normalized email matches `SMOKE-*@BDFLEVI.LOCAL`.
+
+Response `200 OK`:
+
+```json
+{
+  "deletedCount": 2
+}
+```
+
+Common errors:
+
+- `404 NotFound`: endpoint is not available outside `Development`.
 
 ### GET `/api/v1/visualizations/{jobId}`
 

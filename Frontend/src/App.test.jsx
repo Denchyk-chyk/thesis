@@ -1,19 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from './App.jsx';
+import { initChart } from './charts/echartsRuntime.js';
+
+const chartMock = vi.hoisted(() => ({
+  setOption: vi.fn(),
+  resize: vi.fn(),
+  dispose: vi.fn(),
+}));
 
 vi.mock('./charts/echartsRuntime.js', () => ({
-  initChart: vi.fn(() => ({
-    setOption: vi.fn(),
-    resize: vi.fn(),
-    dispose: vi.fn(),
-  })),
+  initChart: vi.fn(() => chartMock),
 }));
 
 const authPayload = {
   accessToken: 'test-token',
-  expiresAt: '2026-06-05T12:00:00Z',
+  expiresAt: '2099-06-05T12:00:00Z',
   user: {
     id: 'user-1',
     email: 'analyst@example.com',
@@ -36,11 +39,17 @@ const sampleDataset = {
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
   vi.restoreAllMocks();
+  chartMock.setOption.mockClear();
+  chartMock.resize.mockClear();
+  chartMock.dispose.mockClear();
 });
 
 afterEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
+  vi.useRealTimers();
 });
 
 describe('BDFleVi app', () => {
@@ -60,7 +69,98 @@ describe('BDFleVi app', () => {
     await user.click(screen.getByRole('button', { name: 'Create Account' }));
 
     expect(await screen.findByText('No datasets yet. Upload a CSV or JSON file to begin.')).toBeInTheDocument();
-    expect(JSON.parse(localStorage.getItem('bdflevi.auth'))).toEqual(authPayload);
+    expect(JSON.parse(sessionStorage.getItem('bdflevi.auth'))).toEqual(authPayload);
+    expect(localStorage.getItem('bdflevi.auth')).toBeNull();
+  });
+
+  it('shows the login screen when a saved session is expired', async () => {
+    localStorage.setItem('bdflevi.auth', JSON.stringify({
+      ...authPayload,
+      expiresAt: '2000-01-01T00:00:00Z',
+    }));
+
+    render(<App />);
+
+    expect(await screen.findByText('Your previous session expired. Please sign in again.')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Login' }).length).toBeGreaterThan(0);
+    expect(sessionStorage.getItem('bdflevi.auth')).toBeNull();
+    expect(localStorage.getItem('bdflevi.auth')).toBeNull();
+  });
+
+  it('returns to login when an authenticated API call returns unauthorized', async () => {
+    global.fetch = createFetchMock([
+      route('GET', '/datasets', () => jsonResponse({
+        detail: 'Your session expired. Please sign in again.',
+      }, 401)),
+    ]);
+    localStorage.setItem('bdflevi.auth', JSON.stringify(authPayload));
+
+    render(<App />);
+
+    expect(await screen.findByText('Your session expired. Please sign in again.')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Login' }).length).toBeGreaterThan(0);
+    expect(sessionStorage.getItem('bdflevi.auth')).toBeNull();
+    expect(localStorage.getItem('bdflevi.auth')).toBeNull();
+  });
+
+  it('migrates legacy localStorage auth into sessionStorage', async () => {
+    global.fetch = createFetchMock([
+      route('GET', '/datasets', () => jsonResponse([])),
+    ]);
+    sessionStorage.setItem('bdflevi.auth', JSON.stringify(authPayload));
+
+    render(<App />);
+
+    expect(await screen.findByText('No datasets yet. Upload a CSV or JSON file to begin.')).toBeInTheDocument();
+    expect(JSON.parse(sessionStorage.getItem('bdflevi.auth'))).toEqual(authPayload);
+    expect(localStorage.getItem('bdflevi.auth')).toBeNull();
+  });
+
+  it('silently refreshes the session before the access token expires', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const expiringAuth = {
+      ...authPayload,
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
+    };
+    const refreshedAuth = {
+      ...authPayload,
+      accessToken: 'refreshed-token',
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    };
+    global.fetch = createFetchMock([
+      route('GET', '/datasets', () => jsonResponse([])),
+      route('POST', '/auth/refresh', () => jsonResponse(refreshedAuth)),
+    ]);
+    sessionStorage.setItem('bdflevi.auth', JSON.stringify(expiringAuth));
+
+    render(<App />);
+
+    expect(await screen.findByText('No datasets yet. Upload a CSV or JSON file to begin.')).toBeInTheDocument();
+
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+
+    await waitFor(() => {
+      expect(JSON.parse(sessionStorage.getItem('bdflevi.auth'))).toMatchObject({
+        accessToken: 'refreshed-token',
+      });
+    });
+  });
+
+  it('shows a rate limit message during authentication', async () => {
+    global.fetch = createFetchMock([
+      route('POST', '/auth/login', () => new Response(null, { status: 429 })),
+    ]);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(screen.getByLabelText('Email'), authPayload.user.email);
+    await user.type(screen.getByLabelText('Password'), 'Password123!');
+    await user.click(screen.getAllByRole('button', { name: 'Login' }).at(-1));
+
+    expect(await screen.findByText('Too many requests. Please wait a moment and try again.')).toBeInTheDocument();
   });
 
   it('uploads and deletes a dataset through the datasets page', async () => {
@@ -76,7 +176,7 @@ describe('BDFleVi app', () => {
         return new Response(null, { status: 204 });
       }),
     ]);
-    localStorage.setItem('bdflevi.auth', JSON.stringify(authPayload));
+    sessionStorage.setItem('bdflevi.auth', JSON.stringify(authPayload));
 
     const user = userEvent.setup();
     render(<App />);
@@ -132,7 +232,7 @@ describe('BDFleVi app', () => {
         },
       ])),
     ]);
-    localStorage.setItem('bdflevi.auth', JSON.stringify(authPayload));
+    sessionStorage.setItem('bdflevi.auth', JSON.stringify(authPayload));
 
     const user = userEvent.setup();
     render(<App />);
@@ -142,7 +242,7 @@ describe('BDFleVi app', () => {
     await user.click(screen.getByRole('button', { name: 'Run Visualization' }));
 
     expect(await screen.findByText('Completed')).toBeInTheDocument();
-    expect(screen.getByText('Showing 1 streamed data points')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1 of 1 chart points')).toBeInTheDocument();
     expect(screen.getByRole('progressbar', { name: 'Visualization progress' })).toHaveAttribute('aria-valuenow', '100');
   });
 
@@ -169,7 +269,7 @@ describe('BDFleVi app', () => {
         },
       ])),
     ]);
-    localStorage.setItem('bdflevi.auth', JSON.stringify(authPayload));
+    sessionStorage.setItem('bdflevi.auth', JSON.stringify(authPayload));
 
     const user = userEvent.setup();
     render(<App />);
@@ -179,6 +279,7 @@ describe('BDFleVi app', () => {
     await user.selectOptions(screen.getByLabelText('Data Reduction Step Size'), '25');
     await user.click(screen.getByText('Fill with mean values'));
     await user.selectOptions(screen.getByLabelText('Normalization'), 'MinMax');
+    await user.selectOptions(screen.getByLabelText('Aggregation Method'), 'Sum');
     await user.selectOptions(screen.getByLabelText('Chart Type'), 'bar');
     await user.click(screen.getByRole('button', { name: 'Apply Configuration Changes' }));
 
@@ -191,6 +292,7 @@ describe('BDFleVi app', () => {
       expect(visualizationRequest.options).toMatchObject({
         nullHandlingMode: 'FillWithMean',
         normalizationMode: 'MinMax',
+        aggregationMethod: 'Sum',
         binSize: 25,
         xAxisColumn: 'day',
         yAxisColumn: 'value',
@@ -209,7 +311,7 @@ describe('BDFleVi app', () => {
     global.fetch = createFetchMock([
       route('GET', '/datasets', () => jsonResponse([textOnlyDataset])),
     ]);
-    localStorage.setItem('bdflevi.auth', JSON.stringify(authPayload));
+    sessionStorage.setItem('bdflevi.auth', JSON.stringify(authPayload));
 
     const user = userEvent.setup();
     render(<App />);
@@ -220,6 +322,162 @@ describe('BDFleVi app', () => {
     expect(screen.getByText('No numeric metric column detected')).toBeInTheDocument();
     expect(screen.getByText('Select a dataset with at least one numeric column.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Run Visualization' })).toBeDisabled();
+  });
+
+  it('sends multiple metric series and category grouping to the visualization job', async () => {
+    let visualizationRequest;
+    const dataset = {
+      ...sampleDataset,
+      columns: [
+        { name: 'day', type: 'String' },
+        { name: 'revenue', type: 'Number' },
+        { name: 'cost', type: 'Number' },
+        { name: 'region', type: 'Text' },
+      ],
+    };
+    global.fetch = createFetchMock([
+      route('GET', '/datasets', () => jsonResponse([dataset])),
+      route('POST', '/visualizations', ({ init }) => {
+        visualizationRequest = JSON.parse(init.body);
+        return jsonResponse({
+          jobId: 'job-series',
+          status: 'Queued',
+          streamUrl: '/api/v1/visualizations/job-series/stream',
+        }, 202);
+      }),
+      route('GET', '/visualizations/job-series/stream', () => ndjsonResponse([
+        {
+          jobId: 'job-series',
+          status: 'Completed',
+          stage: 'Completed',
+          progressPercent: 100,
+          processedRecords: 2,
+          totalRecords: 2,
+        },
+      ])),
+    ]);
+    sessionStorage.setItem('bdflevi.auth', JSON.stringify(authPayload));
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText('sales.csv');
+    await user.click(screen.getByRole('button', { name: 'Analyze' }));
+    await user.click(screen.getByLabelText('cost'));
+    await user.selectOptions(screen.getByLabelText('Split Series By'), 'region');
+    await user.selectOptions(screen.getByLabelText('Aggregation Method'), 'Median');
+    await user.click(screen.getByRole('button', { name: 'Run Visualization' }));
+
+    await waitFor(() => {
+      expect(visualizationRequest.options).toMatchObject({
+        aggregationMethod: 'Median',
+        yAxisColumn: 'revenue',
+        yAxisColumns: ['revenue', 'cost'],
+        categoryColumn: 'region',
+      });
+    });
+    expect(screen.getByLabelText('Aggregation Method')).toHaveValue('Median');
+    expect(screen.getByLabelText('Split Series By')).toHaveValue('region');
+  });
+
+  it('renders streamed seriesValues as separate chart series', async () => {
+    const dataset = {
+      ...sampleDataset,
+      columns: [
+        { name: 'day', type: 'String' },
+        { name: 'revenue', type: 'Number' },
+        { name: 'cost', type: 'Number' },
+      ],
+    };
+    global.fetch = createFetchMock([
+      route('GET', '/datasets', () => jsonResponse([dataset])),
+      route('POST', '/visualizations', () => jsonResponse({
+        jobId: 'job-chart-series',
+        status: 'Queued',
+        streamUrl: '/api/v1/visualizations/job-chart-series/stream',
+      }, 202)),
+      route('GET', '/visualizations/job-chart-series/stream', () => ndjsonResponse([
+        {
+          jobId: 'job-chart-series',
+          status: 'Running',
+          stage: 'StreamingPoints',
+          progressPercent: 50,
+          processedRecords: 1,
+          totalRecords: 2,
+          point: {
+            x: '2026-06-01',
+            y: 30,
+            seriesValues: {
+              revenue: 30,
+              cost: 10,
+            },
+          },
+        },
+        {
+          jobId: 'job-chart-series',
+          status: 'Running',
+          stage: 'StreamingPoints',
+          progressPercent: 75,
+          processedRecords: 2,
+          totalRecords: 2,
+          point: {
+            x: '2026-06-02',
+            y: 40.4321,
+            seriesValues: {
+              revenue: 40.4321,
+              cost: 20.9876,
+            },
+          },
+        },
+        {
+          jobId: 'job-chart-series',
+          status: 'Completed',
+          stage: 'Completed',
+          progressPercent: 100,
+          processedRecords: 2,
+          totalRecords: 2,
+        },
+      ])),
+    ]);
+    sessionStorage.setItem('bdflevi.auth', JSON.stringify(authPayload));
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText('sales.csv');
+    await user.click(screen.getByRole('button', { name: 'Analyze' }));
+    await user.click(screen.getByLabelText('cost'));
+    await user.click(screen.getByRole('button', { name: 'Run Visualization' }));
+
+    await waitFor(() => {
+      expect(initChart).toHaveBeenCalled();
+      expect(chartMock.setOption).toHaveBeenCalled();
+    });
+
+    const chartOptions = chartMock.setOption.mock.calls.at(-1)[0];
+    expect(chartOptions.xAxis.data).toEqual(['Jun 1', 'Jun 2']);
+    expect(chartOptions.legend).toMatchObject({
+      type: 'scroll',
+      bottom: 0,
+      left: 48,
+      right: 24,
+    });
+    expect(chartOptions.legend.formatter('North · revenue')).toBe('revenue / North');
+    expect(chartOptions.tooltip.valueFormatter(20.9876)).toBe('20.99');
+    expect(chartOptions.yAxis.axisLabel.formatter(40.4321)).toBe('40.43');
+    expect(chartOptions.series.map((series) => series.name)).toEqual(['revenue', 'cost']);
+    expect(chartOptions.series[0].data).toEqual([30, 40.4321]);
+    expect(chartOptions.series[1].data).toEqual([10, 20.9876]);
+
+    fireEvent.change(screen.getByLabelText('Visible streamed data range'), {
+      target: { value: '1' },
+    });
+
+    await waitFor(() => {
+      const updatedChartOptions = chartMock.setOption.mock.calls.at(-1)[0];
+      expect(updatedChartOptions.xAxis.data).toEqual(['Jun 1']);
+      expect(screen.getByText('Showing 1 of 2 chart points')).toBeInTheDocument();
+    });
   });
 });
 

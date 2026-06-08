@@ -377,7 +377,10 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
         }
 
         var cutoff = DateTimeOffset.UtcNow.AddDays(-options.Value.RetentionDays);
-        await jobRepository.DeleteTerminalJobsOlderThanAsync(cutoff, cancellationToken);
+        await jobRepository.DeleteTerminalJobsOlderThanAsync(
+            cutoff,
+            Math.Max(1, options.Value.CleanupBatchSize),
+            cancellationToken);
     }
 
     private sealed class ActiveVisualizationJob

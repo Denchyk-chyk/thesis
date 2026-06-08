@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 const authPayload = {
   accessToken: 'e2e-token',
-  expiresAt: '2026-06-05T12:00:00Z',
+  expiresAt: '2099-06-05T12:00:00Z',
   user: {
     id: 'user-e2e',
     email: 'analyst@example.com',
@@ -112,6 +112,6 @@ test('uploads a dataset and consumes a visualization stream', async ({ page }) =
   await page.getByRole('button', { name: 'Run Visualization' }).click();
 
   await expect(page.locator('.badge').filter({ hasText: /^Completed$/ })).toBeVisible();
-  await expect(page.getByText('Showing 1 streamed data points')).toBeVisible();
+  await expect(page.getByText('Showing 1 chart points')).toBeVisible();
   await expect(page.getByRole('progressbar', { name: 'Visualization progress' })).toHaveAttribute('aria-valuenow', '100');
 });

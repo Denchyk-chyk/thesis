@@ -4,8 +4,10 @@ using System.Text.Json.Serialization;
 using BDFleVi.Application.Abstractions.Services;
 using BDFleVi.Application.Contracts.Visualization;
 using BDFleVi.Application.Errors;
+using BDFleVi.Application.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace BDFleVi.Controllers;
 
@@ -27,6 +29,7 @@ public sealed class VisualizationsController : ControllerBase
     }
 
     [HttpPost]
+    [EnableRateLimiting(RateLimitPolicyNames.VisualizationJobs)]
     public async Task<ActionResult<VisualizationJobCreatedDto>> Create(
         [FromBody] CreateVisualizationJobRequest? request,
         CancellationToken cancellationToken)

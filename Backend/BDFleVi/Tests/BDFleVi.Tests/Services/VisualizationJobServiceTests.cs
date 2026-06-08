@@ -47,7 +47,11 @@ public sealed class VisualizationJobServiceTests
         Assert.Equal($"/api/v1/visualizations/{created.JobId}/stream", created.StreamUrl);
         Assert.Contains(events, streamEvent => streamEvent.Type == "created");
         Assert.Contains(events, streamEvent => streamEvent.Type == "progress");
-        Assert.Contains(events, streamEvent => streamEvent.Type == "point" && streamEvent.Point == new VisualizationPointDto("1", 15));
+        Assert.Contains(events, streamEvent =>
+            streamEvent.Type == "point" &&
+            streamEvent.Point?.X == "1" &&
+            streamEvent.Point.Y == 15 &&
+            streamEvent.Point.SeriesValues["value"] == 15);
         Assert.Contains(events, streamEvent => streamEvent.Type == "completed" && streamEvent.Metadata?.RenderedPointCount == 2);
 
         var snapshot = await jobRepository.GetAsync(created.JobId, CancellationToken.None);
@@ -263,6 +267,7 @@ public sealed class VisualizationJobServiceTests
         await service.CreateAsync("owner-1", request, CancellationToken.None);
 
         Assert.Equal(1, jobRepository.DeleteTerminalJobsOlderThanCallCount);
+        Assert.Equal(500, jobRepository.LastDeleteTerminalJobsBatchSize);
         Assert.Null(await jobRepository.GetAsync("expired-job", CancellationToken.None));
         Assert.DoesNotContain(jobRepository.StoredEvents, storedEvent => storedEvent.Event.JobId == "expired-job");
     }
@@ -399,6 +404,8 @@ public sealed class VisualizationJobServiceTests
 
         public int DeleteTerminalJobsOlderThanCallCount { get; private set; }
 
+        public int? LastDeleteTerminalJobsBatchSize { get; private set; }
+
         public Task AddAsync(VisualizationJobSnapshot job, CancellationToken cancellationToken)
         {
             jobs[job.Id] = job;
@@ -487,9 +494,13 @@ public sealed class VisualizationJobServiceTests
             }
         }
 
-        public Task DeleteTerminalJobsOlderThanAsync(DateTimeOffset cutoff, CancellationToken cancellationToken)
+        public Task<long> DeleteTerminalJobsOlderThanAsync(
+            DateTimeOffset cutoff,
+            int maxJobs,
+            CancellationToken cancellationToken)
         {
             DeleteTerminalJobsOlderThanCallCount++;
+            LastDeleteTerminalJobsBatchSize = maxJobs;
             var expiredJobIds = jobs.Values
                 .Where(job =>
                     job.CompletedAt < cutoff &&
@@ -505,7 +516,7 @@ public sealed class VisualizationJobServiceTests
             }
 
             events.RemoveAll(item => expiredJobIds.Contains(item.JobId, StringComparer.Ordinal));
-            return Task.CompletedTask;
+            return Task.FromResult((long)expiredJobIds.Length);
         }
     }
 

@@ -1,5 +1,6 @@
 using BDFleVi.Application.Abstractions.Repositories;
 using BDFleVi.Domain.Users;
+using MongoDB.Bson;
 using MongoDB.Driver;
 
 namespace BDFleVi.Infrastructure.Persistence;
@@ -38,6 +39,16 @@ public sealed class MongoUserRepository : IUserRepository
     public async Task AddAsync(ApplicationUser user, CancellationToken cancellationToken)
     {
         await usersCollection.InsertOneAsync(UserDocument.FromDomain(user), cancellationToken: cancellationToken);
+    }
+
+    public async Task<long> DeleteSmokeTestUsersAsync(CancellationToken cancellationToken)
+    {
+        var filter = Builders<UserDocument>.Filter.Regex(
+            user => user.NormalizedEmail,
+            new BsonRegularExpression("^SMOKE-.*@BDFLEVI\\.LOCAL$"));
+        var result = await usersCollection.DeleteManyAsync(filter, cancellationToken);
+
+        return result.DeletedCount;
     }
 
     private sealed class UserDocument

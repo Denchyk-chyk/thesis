@@ -152,7 +152,7 @@ Formula:
 
 ```text
 binIndex = recordIndex / binSize
-aggregatedY = sum(valid numeric y values in bin) / count(valid numeric y values in bin)
+binValues = valid numeric y values in bin
 ```
 
 Rules:
@@ -161,5 +161,27 @@ Rules:
 - Bins are fixed-size groups based on record order.
 - The x-axis value of a bin is the first record's x-axis value.
 - If the first record has no x-axis value, the x-axis value is `Bin N`, where `N` starts at `1`.
-- Only valid numeric y values participate in the bin average.
-- If a bin has no valid numeric y values, the aggregated y value is `null`.
+- Only valid numeric y values participate in numeric aggregation.
+- Multiple selected y-axis columns produce multiple streamed series.
+- If `categoryColumn` is set, each category value creates a separate series for each selected metric.
+
+Supported aggregation methods:
+
+```text
+Average = sum(binValues) / count(binValues)
+Sum = sum(binValues)
+Min = min(binValues)
+Max = max(binValues)
+Count = count(binValues)
+Median = middle(sorted(binValues))
+```
+
+Median rules:
+
+- Odd value count returns the middle sorted value.
+- Even value count returns the average of the two central sorted values.
+
+Empty-bin rules:
+
+- `Count` returns `0` when a bin has no valid numeric values.
+- Other aggregation methods return `null` when a bin has no valid numeric values.

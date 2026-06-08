@@ -17,8 +17,8 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
         PreprocessingOptionsDto options,
         CancellationToken cancellationToken)
     {
+        var seriesData = new Dictionary<string, List<double?>>(StringComparer.OrdinalIgnoreCase);
         var xAxis = new List<string>();
-        var data = new List<double?>();
         VisualizationMetadataDto? metadata = null;
 
         await foreach (var streamEvent in StreamAsync(
@@ -32,7 +32,21 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
             if (streamEvent.Point is not null)
             {
                 xAxis.Add(streamEvent.Point.X);
-                data.Add(streamEvent.Point.Y);
+                foreach (var seriesValue in streamEvent.Point.SeriesValues)
+                {
+                    if (!seriesData.TryGetValue(seriesValue.Key, out var values))
+                    {
+                        values = Enumerable.Repeat<double?>(null, Math.Max(0, xAxis.Count - 1)).ToList();
+                        seriesData[seriesValue.Key] = values;
+                    }
+
+                    values.Add(seriesValue.Value);
+                }
+
+                foreach (var values in seriesData.Values.Where(values => values.Count < xAxis.Count))
+                {
+                    values.Add(null);
+                }
             }
 
             if (streamEvent.Metadata is not null)
@@ -44,8 +58,10 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
         return new VisualizationPayloadDto(
             datasetId,
             xAxis,
-            [new ChartSeriesDto(options.YAxisColumn, "line", data)],
-            metadata ?? new VisualizationMetadataDto(sourceRecordCount, data.Count, Math.Max(1, options.BinSize), DateTimeOffset.UtcNow));
+            seriesData.Count == 0
+                ? []
+                : seriesData.Select(series => new ChartSeriesDto(series.Key, options.ChartType, series.Value)).ToArray(),
+            metadata ?? new VisualizationMetadataDto(sourceRecordCount, xAxis.Count, Math.Max(1, options.BinSize), DateTimeOffset.UtcNow));
     }
 
     public async IAsyncEnumerable<VisualizationStreamEventDto> StreamAsync(
@@ -77,7 +93,8 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
             }
         }
 
-        NormalizationStats? normalizationStats = null;
+        IReadOnlyDictionary<string, NormalizationStats> normalizationStats =
+            new Dictionary<string, NormalizationStats>(StringComparer.OrdinalIgnoreCase);
         if (options.NormalizationMode != NormalizationMode.None)
         {
             var pass = progressPlan.NextPass(VisualizationJobStages.ComputingNormalizationStats);
@@ -97,7 +114,7 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
 
                 if (update.IsResult)
                 {
-                    normalizationStats = update.Stats;
+                    normalizationStats = update.Stats ?? normalizationStats;
                 }
             }
         }
@@ -207,7 +224,7 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
         yield return NormalizationPassUpdate.FromEvent(pass.Start(jobId, sourceRecordCount));
 
         var scannedRecords = 0;
-        var accumulator = new NumericAccumulator();
+        var accumulator = new NumericAccumulatorSet();
         var interpolationState = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
 
         await foreach (var sourceRecord in sourceFactory(cancellationToken).WithCancellation(cancellationToken))
@@ -215,10 +232,15 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
             scannedRecords++;
 
             if (MatchesAllFilters(sourceRecord, options.Filters) &&
-                TryApplyNullHandling(sourceRecord, options, meanValues, interpolationState, out var record) &&
-                DatasetValue.TryGetNumber(record.Values.GetValueOrDefault(options.YAxisColumn), out var number))
+                TryApplyNullHandling(sourceRecord, options, meanValues, interpolationState, out var record))
             {
-                accumulator.Add(number);
+                foreach (var yAxisColumn in GetYAxisColumns(options))
+                {
+                    if (DatasetValue.TryGetNumber(record.Values.GetValueOrDefault(yAxisColumn), out var number))
+                    {
+                        accumulator.GetOrAdd(yAxisColumn).Add(number);
+                    }
+                }
             }
 
             var progress = pass.TryProgress(jobId, scannedRecords, sourceRecordCount);
@@ -234,9 +256,12 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
             yield return NormalizationPassUpdate.FromEvent(completedProgress);
         }
 
-        yield return NormalizationPassUpdate.FromResult(accumulator.Count == 0
-            ? null
-            : new NormalizationStats(accumulator.Min, accumulator.Max, accumulator.Mean, accumulator.StandardDeviation));
+        yield return NormalizationPassUpdate.FromResult(accumulator
+            .Where(item => item.Value.Count > 0)
+            .ToDictionary(
+                item => item.Key,
+                item => new NormalizationStats(item.Value.Min, item.Value.Max, item.Value.Mean, item.Value.StandardDeviation),
+                StringComparer.OrdinalIgnoreCase));
     }
 
     private static async IAsyncEnumerable<VisualizationStreamEventDto> RunStreamingPassAsync(
@@ -245,7 +270,7 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
         Func<CancellationToken, IAsyncEnumerable<DatasetRecord>> sourceFactory,
         PreprocessingOptionsDto options,
         IReadOnlyDictionary<string, double> meanValues,
-        NormalizationStats? normalizationStats,
+        IReadOnlyDictionary<string, NormalizationStats> normalizationStats,
         ProgressPass pass,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -354,24 +379,82 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
     private static DatasetRecord ApplyNormalization(
         DatasetRecord record,
         PreprocessingOptionsDto options,
-        NormalizationStats? stats)
+        IReadOnlyDictionary<string, NormalizationStats> stats)
     {
-        if (options.NormalizationMode == NormalizationMode.None ||
-            stats is null ||
-            !DatasetValue.TryGetNumber(record.Values.GetValueOrDefault(options.YAxisColumn), out var number))
+        if (options.NormalizationMode == NormalizationMode.None || stats.Count == 0)
         {
             return record;
         }
 
         var values = new Dictionary<string, object?>(record.Values, StringComparer.OrdinalIgnoreCase);
-        values[options.YAxisColumn] = options.NormalizationMode switch
+        foreach (var yAxisColumn in GetYAxisColumns(options))
         {
-            NormalizationMode.MinMax => stats.Max.Equals(stats.Min) ? 0 : (number - stats.Min) / (stats.Max - stats.Min),
-            NormalizationMode.ZScore => stats.StandardDeviation.Equals(0) ? 0 : (number - stats.Mean) / stats.StandardDeviation,
-            _ => number
-        };
+            if (!stats.TryGetValue(yAxisColumn, out var columnStats) ||
+                !DatasetValue.TryGetNumber(values.GetValueOrDefault(yAxisColumn), out var number))
+            {
+                continue;
+            }
+
+            values[yAxisColumn] = options.NormalizationMode switch
+            {
+                NormalizationMode.MinMax => columnStats.Max.Equals(columnStats.Min) ? 0 : (number - columnStats.Min) / (columnStats.Max - columnStats.Min),
+                NormalizationMode.ZScore => columnStats.StandardDeviation.Equals(0) ? 0 : (number - columnStats.Mean) / columnStats.StandardDeviation,
+                _ => number
+            };
+        }
 
         return new DatasetRecord(record.DatasetId, values);
+    }
+
+    private static IReadOnlyCollection<string> GetYAxisColumns(PreprocessingOptionsDto options)
+    {
+        var configuredColumns = options.YAxisColumns
+            .Where(column => !string.IsNullOrWhiteSpace(column))
+            .Select(column => column.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        return configuredColumns.Length == 0 ? [options.YAxisColumn] : configuredColumns;
+    }
+
+    private static string GetSeriesName(string yAxisColumn, object? categoryValue)
+    {
+        return categoryValue is null
+            ? yAxisColumn
+            : $"{categoryValue} · {yAxisColumn}";
+    }
+
+    private static double? AggregateValues(IReadOnlyCollection<double> values, AggregationMethod method)
+    {
+        if (method == AggregationMethod.Count)
+        {
+            return values.Count;
+        }
+
+        if (values.Count == 0)
+        {
+            return null;
+        }
+
+        return method switch
+        {
+            AggregationMethod.Sum => values.Sum(),
+            AggregationMethod.Min => values.Min(),
+            AggregationMethod.Max => values.Max(),
+            AggregationMethod.Median => CalculateMedian(values),
+            _ => values.Average()
+        };
+    }
+
+    private static double CalculateMedian(IReadOnlyCollection<double> values)
+    {
+        var sorted = values.OrderBy(value => value).ToArray();
+        var middle = sorted.Length / 2;
+
+        // Median: odd count returns the middle value; even count averages the two central values.
+        return sorted.Length % 2 == 1
+            ? sorted[middle]
+            : (sorted[middle - 1] + sorted[middle]) / 2;
     }
 
     private static bool MatchesAllFilters(DatasetRecord record, IReadOnlyCollection<FilterRuleDto> filters)
@@ -381,12 +464,15 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
 
     private static VisualizationPointDto CreatePoint(
         object? xAxisValue,
-        double numericSum,
-        int numericCount)
+        IReadOnlyDictionary<string, double?> seriesValues)
     {
+        var firstValue = seriesValues.Count == 0 ? null : seriesValues.First().Value;
         return new VisualizationPointDto(
             xAxisValue?.ToString() ?? string.Empty,
-            numericCount == 0 ? null : numericSum / numericCount);
+            firstValue)
+        {
+            SeriesValues = seriesValues
+        };
     }
 
     private static bool Matches(DatasetRecord record, FilterRuleDto filter)
@@ -577,16 +663,17 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
     {
         private readonly PreprocessingOptionsDto options;
         private readonly int binSize;
+        private readonly IReadOnlyCollection<string> yAxisColumns;
         private int currentBinIndex;
         private int currentBinCount;
-        private int numericCount;
-        private double numericSum;
         private object? firstXAxisValue;
+        private Dictionary<string, List<double>> seriesValues = new(StringComparer.OrdinalIgnoreCase);
 
         public BinnedPointAggregator(PreprocessingOptionsDto options)
         {
             this.options = options;
             binSize = Math.Max(1, options.BinSize);
+            yAxisColumns = GetYAxisColumns(options);
         }
 
         public VisualizationPointDto? Add(DatasetRecord record)
@@ -596,10 +683,25 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
                 firstXAxisValue = record.Values.GetValueOrDefault(options.XAxisColumn) ?? $"Bin {currentBinIndex + 1}";
             }
 
-            if (DatasetValue.TryGetNumber(record.Values.GetValueOrDefault(options.YAxisColumn), out var number))
+            var categoryValue = string.IsNullOrWhiteSpace(options.CategoryColumn)
+                ? null
+                : record.Values.GetValueOrDefault(options.CategoryColumn);
+
+            foreach (var yAxisColumn in yAxisColumns)
             {
-                numericSum += number;
-                numericCount++;
+                if (!DatasetValue.TryGetNumber(record.Values.GetValueOrDefault(yAxisColumn), out var number))
+                {
+                    continue;
+                }
+
+                var seriesName = GetSeriesName(yAxisColumn, categoryValue);
+                if (!seriesValues.TryGetValue(seriesName, out var values))
+                {
+                    values = [];
+                    seriesValues[seriesName] = values;
+                }
+
+                values.Add(number);
             }
 
             currentBinCount++;
@@ -620,13 +722,16 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
 
         private VisualizationPointDto FlushCompletedBin()
         {
-            var point = CreatePoint(firstXAxisValue ?? $"Bin {currentBinIndex + 1}", numericSum, numericCount);
+            var aggregatedValues = seriesValues.ToDictionary(
+                series => series.Key,
+                series => AggregateValues(series.Value, options.AggregationMethod),
+                StringComparer.OrdinalIgnoreCase);
+            var point = CreatePoint(firstXAxisValue ?? $"Bin {currentBinIndex + 1}", aggregatedValues);
 
             currentBinIndex++;
             currentBinCount = 0;
-            numericCount = 0;
-            numericSum = 0;
             firstXAxisValue = null;
+            seriesValues = new Dictionary<string, List<double>>(StringComparer.OrdinalIgnoreCase);
 
             return point;
         }
@@ -649,7 +754,7 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
 
     private sealed record NormalizationPassUpdate(
         VisualizationStreamEventDto? Event,
-        NormalizationStats? Stats,
+        IReadOnlyDictionary<string, NormalizationStats>? Stats,
         bool IsResult)
     {
         public static NormalizationPassUpdate FromEvent(VisualizationStreamEventDto streamEvent)
@@ -657,9 +762,29 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
             return new NormalizationPassUpdate(streamEvent, null, false);
         }
 
-        public static NormalizationPassUpdate FromResult(NormalizationStats? stats)
+        public static NormalizationPassUpdate FromResult(IReadOnlyDictionary<string, NormalizationStats> stats)
         {
             return new NormalizationPassUpdate(null, stats, true);
+        }
+    }
+
+    private sealed class NumericAccumulatorSet : Dictionary<string, NumericAccumulator>
+    {
+        public NumericAccumulatorSet()
+            : base(StringComparer.OrdinalIgnoreCase)
+        {
+        }
+
+        public NumericAccumulator GetOrAdd(string key)
+        {
+            if (TryGetValue(key, out var accumulator))
+            {
+                return accumulator;
+            }
+
+            accumulator = new NumericAccumulator();
+            this[key] = accumulator;
+            return accumulator;
         }
     }
 

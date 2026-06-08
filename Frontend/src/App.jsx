@@ -4,11 +4,14 @@ const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:5255';
 const apiBasePath = `${apiBaseUrl}/api/v1`;
 const authStorageKey = 'bdflevi.auth';
 const processingSettingsStorageKey = 'bdflevi.processingSettings';
+const maxBrowserTimeoutMilliseconds = 2_147_483_647;
+const tokenRefreshLeadTimeMilliseconds = 60_000;
 
 const defaultProcessingSettings = {
   chartType: 'line',
   nullHandlingMode: 'Drop',
   normalizationMode: 'None',
+  aggregationMethod: 'Average',
   binSize: 100,
 };
 
@@ -18,14 +21,58 @@ const navItems = [
   { id: 'settings', label: 'Settings', icon: 'bi-gear' },
 ];
 
-function readStoredAuth() {
-  try {
-    const stored = localStorage.getItem(authStorageKey);
-    return stored ? JSON.parse(stored) : null;
-  } catch {
-    localStorage.removeItem(authStorageKey);
-    return null;
+class ApiError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
   }
+}
+
+function readStoredAuthSession() {
+  try {
+    const stored = readStoredAuthToken();
+    const auth = stored ? normalizeAuthPayload(JSON.parse(stored)) : null;
+
+    if (auth && isAuthExpired(auth)) {
+      removeStoredAuthToken();
+      return {
+        auth: null,
+        notice: 'Your previous session expired. Please sign in again.',
+      };
+    }
+
+    return { auth, notice: '' };
+  } catch {
+    removeStoredAuthToken();
+    return { auth: null, notice: 'Saved session data was invalid. Please sign in again.' };
+  }
+}
+
+function readStoredAuthToken() {
+  const sessionValue = sessionStorage.getItem(authStorageKey);
+  if (sessionValue) {
+    localStorage.removeItem(authStorageKey);
+    return sessionValue;
+  }
+
+  const legacyValue = localStorage.getItem(authStorageKey);
+  if (legacyValue) {
+    sessionStorage.setItem(authStorageKey, legacyValue);
+    localStorage.removeItem(authStorageKey);
+  }
+
+  return legacyValue;
+}
+
+function writeStoredAuthToken(auth) {
+  sessionStorage.setItem(authStorageKey, JSON.stringify(auth));
+  localStorage.removeItem(authStorageKey);
+}
+
+function removeStoredAuthToken() {
+  sessionStorage.removeItem(authStorageKey);
+  localStorage.removeItem(authStorageKey);
 }
 
 function readStoredProcessingSettings() {
@@ -49,12 +96,21 @@ function normalizeProcessingSettings(settings) {
     normalizationMode: ['None', 'MinMax', 'ZScore'].includes(settings.normalizationMode)
       ? settings.normalizationMode
       : defaultProcessingSettings.normalizationMode,
+    aggregationMethod: ['Average', 'Sum', 'Min', 'Max', 'Count', 'Median'].includes(settings.aggregationMethod)
+      ? settings.aggregationMethod
+      : defaultProcessingSettings.aggregationMethod,
     binSize: Math.max(1, Number(settings.binSize) || defaultProcessingSettings.binSize),
   };
 }
 
 async function readApiError(response) {
-  const fallback = `Request failed with status ${response.status}.`;
+  const fallbackMessages = {
+    401: 'Your session expired. Please sign in again.',
+    403: 'You do not have permission to perform this action.',
+    429: 'Too many requests. Please wait a moment and try again.',
+  };
+  const fallback = fallbackMessages[response.status] ?? `Request failed with status ${response.status}.`;
+
   try {
     const payload = await response.json();
     return payload.detail || payload.title || fallback;
@@ -63,7 +119,7 @@ async function readApiError(response) {
   }
 }
 
-async function apiFetch(path, { token, ...options } = {}) {
+async function apiFetch(path, { token, onUnauthorized, ...options } = {}) {
   const headers = new Headers(options.headers);
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
@@ -75,7 +131,12 @@ async function apiFetch(path, { token, ...options } = {}) {
   });
 
   if (!response.ok) {
-    throw new Error(await readApiError(response));
+    const message = await readApiError(response);
+    if (response.status === 401) {
+      onUnauthorized?.(message);
+    }
+
+    throw new ApiError(message, response.status);
   }
 
   if (response.status === 204) {
@@ -85,8 +146,30 @@ async function apiFetch(path, { token, ...options } = {}) {
   return response.json();
 }
 
+function normalizeAuthPayload(payload) {
+  if (!payload?.accessToken || !payload?.user) {
+    return null;
+  }
+
+  const expiresAt = payload.expiresAt
+    ?? (payload.expiresInSeconds
+      ? new Date(Date.now() + payload.expiresInSeconds * 1000).toISOString()
+      : null);
+
+  return {
+    ...payload,
+    expiresAt,
+  };
+}
+
+function isAuthExpired(auth) {
+  return Boolean(auth?.expiresAt) && Number.isFinite(Date.parse(auth.expiresAt)) && Date.parse(auth.expiresAt) <= Date.now();
+}
+
 export default function App() {
-  const [auth, setAuth] = useState(() => readStoredAuth());
+  const [initialAuthSession] = useState(() => readStoredAuthSession());
+  const [auth, setAuth] = useState(initialAuthSession.auth);
+  const [authNotice, setAuthNotice] = useState(initialAuthSession.notice);
   const [processingSettings, setProcessingSettings] = useState(() => readStoredProcessingSettings());
   const [activePage, setActivePage] = useState('datasets');
   const [datasets, setDatasets] = useState([]);
@@ -100,17 +183,55 @@ export default function App() {
   );
 
   const handleAuth = useCallback((nextAuth) => {
-    localStorage.setItem(authStorageKey, JSON.stringify(nextAuth));
-    setAuth(nextAuth);
+    const normalizedAuth = normalizeAuthPayload(nextAuth);
+    if (!normalizedAuth) {
+      setAuthNotice('Authentication response was invalid. Please try again.');
+      return;
+    }
+
+    writeStoredAuthToken(normalizedAuth);
+    setAuth(normalizedAuth);
+    setAuthNotice('');
   }, []);
 
-  const handleLogout = useCallback(() => {
-    localStorage.removeItem(authStorageKey);
+  const endAuthenticatedSession = useCallback((message = '') => {
+    removeStoredAuthToken();
     setAuth(null);
     setDatasets([]);
     setSelectedDatasetId(null);
+    setDatasetsError('');
     setActivePage('datasets');
+    setAuthNotice(message);
   }, []);
+
+  const handleLogout = useCallback(() => {
+    endAuthenticatedSession('');
+  }, [endAuthenticatedSession]);
+
+  const handleSessionExpired = useCallback((message = 'Your session expired. Please sign in again.') => {
+    endAuthenticatedSession(message);
+  }, [endAuthenticatedSession]);
+
+  const refreshAuthSession = useCallback(async () => {
+    if (!auth?.accessToken) {
+      return;
+    }
+
+    try {
+      const refreshedAuth = await apiFetch('/auth/refresh', {
+        method: 'POST',
+        token: auth.accessToken,
+        onUnauthorized: handleSessionExpired,
+      });
+      handleAuth(refreshedAuth);
+    } catch (error) {
+      if (error.status === 401) {
+        return;
+      }
+
+      handleSessionExpired('Session could not be renewed. Please sign in again.');
+    }
+  }, [auth?.accessToken, handleAuth, handleSessionExpired]);
 
   const handleSaveProcessingSettings = useCallback((nextSettings) => {
     const normalized = normalizeProcessingSettings(nextSettings);
@@ -126,7 +247,10 @@ export default function App() {
     setDatasetsLoading(true);
     setDatasetsError('');
     try {
-      const result = await apiFetch('/datasets', { token: auth.accessToken });
+      const result = await apiFetch('/datasets', {
+        token: auth.accessToken,
+        onUnauthorized: handleSessionExpired,
+      });
       setDatasets(result);
       setSelectedDatasetId((current) => {
         if (current && result.some((dataset) => dataset.id === current)) {
@@ -136,18 +260,47 @@ export default function App() {
         return result[0]?.id ?? null;
       });
     } catch (error) {
+      if (error.status === 401) {
+        return;
+      }
+
       setDatasetsError(error.message);
     } finally {
       setDatasetsLoading(false);
     }
-  }, [auth?.accessToken]);
+  }, [auth?.accessToken, handleSessionExpired]);
 
   useEffect(() => {
     loadDatasets();
   }, [loadDatasets]);
 
+  useEffect(() => {
+    if (!auth?.expiresAt) {
+      return undefined;
+    }
+
+    const millisecondsUntilExpiry = Date.parse(auth.expiresAt) - Date.now();
+    if (!Number.isFinite(millisecondsUntilExpiry)) {
+      return undefined;
+    }
+
+    if (millisecondsUntilExpiry <= 0) {
+      handleSessionExpired();
+      return undefined;
+    }
+
+    const timeoutId = window.setTimeout(() => {
+      refreshAuthSession();
+    }, Math.min(
+      Math.max(0, millisecondsUntilExpiry - tokenRefreshLeadTimeMilliseconds),
+      maxBrowserTimeoutMilliseconds,
+    ));
+
+    return () => window.clearTimeout(timeoutId);
+  }, [auth?.expiresAt, handleSessionExpired, refreshAuthSession]);
+
   if (!auth) {
-    return <AuthPage onAuthenticated={handleAuth} />;
+    return <AuthPage notice={authNotice} onAuthenticated={handleAuth} />;
   }
 
   return (
@@ -192,6 +345,7 @@ export default function App() {
               setSelectedDatasetId(dataset.id);
               setActivePage('analytics');
             }}
+            onSessionExpired={handleSessionExpired}
           />
         )}
         {activePage === 'analytics' && (
@@ -199,6 +353,7 @@ export default function App() {
             token={auth.accessToken}
             selectedDataset={selectedDataset}
             processingSettings={processingSettings}
+            onSessionExpired={handleSessionExpired}
           />
         )}
         {activePage === 'settings' && (
@@ -212,7 +367,7 @@ export default function App() {
   );
 }
 
-function AuthPage({ onAuthenticated }) {
+function AuthPage({ notice, onAuthenticated }) {
   const [mode, setMode] = useState('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -268,6 +423,7 @@ function AuthPage({ onAuthenticated }) {
           </div>
 
           {error && <div className="alert alert-danger py-2">{error}</div>}
+          {notice && !error && <div className="alert alert-info py-2">{notice}</div>}
 
           <form className="vstack gap-3" onSubmit={handleSubmit}>
             {mode === 'register' && (
@@ -340,6 +496,7 @@ function DatasetsPage({
   onRefresh,
   onSelectDataset,
   onAnalyze,
+  onSessionExpired,
 }) {
   const fileInputRef = useRef(null);
   const [selectedFile, setSelectedFile] = useState(null);
@@ -364,6 +521,7 @@ function DatasetsPage({
         method: 'POST',
         token,
         body: formData,
+        onUnauthorized: onSessionExpired,
       });
       await onRefresh();
       setSelectedFile(null);
@@ -371,6 +529,10 @@ function DatasetsPage({
         fileInputRef.current.value = '';
       }
     } catch (uploadFailure) {
+      if (uploadFailure.status === 401) {
+        return;
+      }
+
       setUploadError(uploadFailure.message);
     } finally {
       setIsUploading(false);
@@ -383,9 +545,14 @@ function DatasetsPage({
       await apiFetch(`/datasets/${datasetId}`, {
         method: 'DELETE',
         token,
+        onUnauthorized: onSessionExpired,
       });
       await onRefresh();
     } catch (deleteFailure) {
+      if (deleteFailure.status === 401) {
+        return;
+      }
+
       setUploadError(deleteFailure.message);
     } finally {
       setDeletingDatasetId(null);
@@ -510,22 +677,28 @@ function DatasetsPage({
   );
 }
 
-function AnalyticsPage({ token, selectedDataset, processingSettings }) {
+function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionExpired }) {
   const [viewMode, setViewMode] = useState('aggregated');
   const [chartType, setChartType] = useState(processingSettings.chartType);
   const [nullHandlingMode, setNullHandlingMode] = useState(processingSettings.nullHandlingMode);
   const [normalizationMode, setNormalizationMode] = useState(processingSettings.normalizationMode);
+  const [aggregationMethod, setAggregationMethod] = useState(processingSettings.aggregationMethod);
   const [binSize, setBinSize] = useState(processingSettings.binSize);
   const [xAxisColumn, setXAxisColumn] = useState('');
-  const [yAxisColumn, setYAxisColumn] = useState('');
-  const [categories, setCategories] = useState({ categoryA: true, categoryB: true, categoryC: true });
+  const [selectedYAxisColumns, setSelectedYAxisColumns] = useState([]);
+  const [categoryColumn, setCategoryColumn] = useState('');
   const [job, setJob] = useState(createEmptyJobState());
   const [isStreaming, setIsStreaming] = useState(false);
+  const [visiblePointCount, setVisiblePointCount] = useState(0);
   const streamAbortRef = useRef(null);
 
   const columns = selectedDataset?.columns ?? [];
   const numericColumns = useMemo(
     () => columns.filter((column) => column.type === 'Number'),
+    [columns],
+  );
+  const categoryColumns = useMemo(
+    () => columns.filter((column) => column.type !== 'Number' && column.type !== 'Unknown'),
     [columns],
   );
   const hasColumns = columns.length > 0;
@@ -537,9 +710,14 @@ function AnalyticsPage({ token, selectedDataset, processingSettings }) {
     hasNumericColumns,
     datasetIsReady,
     xAxisColumn,
-    yAxisColumn,
+    selectedYAxisColumns,
   });
   const canRunVisualization = !validationMessage && !isStreaming;
+  const totalPointCount = job.points.length;
+  const visiblePoints = useMemo(
+    () => job.points.slice(0, Math.min(Math.max(visiblePointCount, 0), totalPointCount)),
+    [job.points, totalPointCount, visiblePointCount],
+  );
 
   useEffect(() => {
     if (isStreaming) {
@@ -549,14 +727,17 @@ function AnalyticsPage({ token, selectedDataset, processingSettings }) {
     setChartType(processingSettings.chartType);
     setNullHandlingMode(processingSettings.nullHandlingMode);
     setNormalizationMode(processingSettings.normalizationMode);
+    setAggregationMethod(processingSettings.aggregationMethod);
     setBinSize(processingSettings.binSize);
-  }, [isStreaming, processingSettings]);
+  }, [processingSettings]);
 
   useEffect(() => {
     if (!selectedDataset) {
       setXAxisColumn('');
-      setYAxisColumn('');
+      setSelectedYAxisColumns([]);
+      setCategoryColumn('');
       setJob(createEmptyJobState());
+      setVisiblePointCount(0);
       return;
     }
 
@@ -564,9 +745,25 @@ function AnalyticsPage({ token, selectedDataset, processingSettings }) {
     const nextYAxis = selectedDataset.columns?.find((column) => column.type === 'Number')?.name ?? '';
 
     setXAxisColumn(nextXAxis);
-    setYAxisColumn(nextYAxis);
+    setSelectedYAxisColumns(nextYAxis ? [nextYAxis] : []);
+    setCategoryColumn('');
     setJob(createEmptyJobState());
+    setVisiblePointCount(0);
   }, [selectedDataset?.id]);
+
+  useEffect(() => {
+    setVisiblePointCount((current) => {
+      if (totalPointCount === 0) {
+        return 0;
+      }
+
+      if (isStreaming || current === 0 || current > totalPointCount) {
+        return totalPointCount;
+      }
+
+      return current;
+    });
+  }, [isStreaming, totalPointCount]);
 
   useEffect(() => () => {
     streamAbortRef.current?.abort();
@@ -581,21 +778,27 @@ function AnalyticsPage({ token, selectedDataset, processingSettings }) {
     const abortController = new AbortController();
     streamAbortRef.current = abortController;
     setIsStreaming(true);
+    setVisiblePointCount(0);
     setJob(createRunningJobState(selectedDataset.recordCount));
 
     try {
       const created = await apiFetch('/visualizations', {
         method: 'POST',
         token,
+        onUnauthorized: onSessionExpired,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           datasetId: selectedDataset.id,
           options: {
             nullHandlingMode,
             normalizationMode,
+            aggregationMethod,
             binSize: Number(binSize),
             xAxisColumn,
-            yAxisColumn,
+            yAxisColumn: selectedYAxisColumns[0] ?? '',
+            yAxisColumns: selectedYAxisColumns,
+            categoryColumn: categoryColumn || null,
+            chartType,
             filters: [],
           },
         }),
@@ -608,11 +811,21 @@ function AnalyticsPage({ token, selectedDataset, processingSettings }) {
         stage: 'Queued',
       }));
 
-      await readVisualizationStream(created.streamUrl, token, abortController.signal, (streamEvent) => {
-        setJob((current) => applyStreamEvent(current, streamEvent));
-      });
+      await readVisualizationStream(
+        created.streamUrl,
+        token,
+        abortController.signal,
+        (streamEvent) => {
+          setJob((current) => applyStreamEvent(current, streamEvent));
+        },
+        onSessionExpired,
+      );
     } catch (error) {
       if (abortController.signal.aborted) {
+        return;
+      }
+
+      if (error.status === 401) {
         return;
       }
 
@@ -641,8 +854,13 @@ function AnalyticsPage({ token, selectedDataset, processingSettings }) {
       await apiFetch(`/visualizations/${job.jobId}/cancel`, {
         method: 'POST',
         token,
+        onUnauthorized: onSessionExpired,
       });
     } catch (error) {
+      if (error.status === 401) {
+        return;
+      }
+
       setJob((current) => ({
         ...current,
         error: error.message,
@@ -698,23 +916,47 @@ function AnalyticsPage({ token, selectedDataset, processingSettings }) {
               <option key={column.name} value={column.name}>{column.name}</option>
             ))}
           </select>
+          <div className="form-text mb-3">Usually a date, time, or category column.</div>
 
-          <label className="form-label fw-semibold" htmlFor="yAxisColumn">Y-Axis Column</label>
+          <div className="d-flex justify-content-between align-items-center mb-2">
+            <h2 className="h6 mb-0">Y-Axis Metric Series</h2>
+            <span className="badge text-bg-light border">{selectedYAxisColumns.length} selected</span>
+          </div>
+          {!hasNumericColumns && <div className="text-secondary small mb-4">No numeric columns available.</div>}
+          {numericColumns.map((column) => (
+            <div className="form-check mb-2" key={column.name}>
+              <input
+                className="form-check-input"
+                type="checkbox"
+                id={`metric-${column.name}`}
+                checked={selectedYAxisColumns.includes(column.name)}
+                onChange={(event) => {
+                  setSelectedYAxisColumns((current) => toggleMetricColumn(current, column.name, event.target.checked));
+                }}
+                disabled={isStreaming}
+              />
+              <label className="form-check-label" htmlFor={`metric-${column.name}`}>
+                {column.name}
+              </label>
+            </div>
+          ))}
+
+          <label className="form-label fw-semibold mt-3" htmlFor="categoryColumn">Split Series By</label>
           <select
-            id="yAxisColumn"
+            id="categoryColumn"
             className="form-select form-select-sm mb-4"
-            value={yAxisColumn}
-            onChange={(event) => setYAxisColumn(event.target.value)}
-            disabled={!selectedDataset || !hasNumericColumns || isStreaming}
+            value={categoryColumn}
+            onChange={(event) => setCategoryColumn(event.target.value)}
+            disabled={!selectedDataset || categoryColumns.length === 0 || isStreaming}
           >
-            {!hasNumericColumns && <option value="">No numeric columns available</option>}
-            {numericColumns.map((column) => (
+            <option value="">No category grouping</option>
+            {categoryColumns.map((column) => (
               <option key={column.name} value={column.name}>{column.name}</option>
             ))}
           </select>
 
           <h2 className="h6 mb-3">Preprocessing</h2>
-          <label className="form-label fw-semibold" htmlFor="nullHandlingMode">Null Handling</label>
+          <label className="form-label fw-semibold" htmlFor="nullHandlingMode">Missing Values</label>
           <select
             id="nullHandlingMode"
             className="form-select form-select-sm mb-3"
@@ -722,9 +964,9 @@ function AnalyticsPage({ token, selectedDataset, processingSettings }) {
             onChange={(event) => setNullHandlingMode(event.target.value)}
             disabled={isStreaming}
           >
-            <option value="Drop">Drop Records</option>
-            <option value="FillWithMean">Fill With Mean</option>
-            <option value="Interpolate">Interpolate</option>
+            <option value="Drop">Drop records with missing values</option>
+            <option value="FillWithMean">Fill numeric gaps with mean</option>
+            <option value="Interpolate">Interpolate numeric gaps</option>
           </select>
 
           <label className="form-label fw-semibold" htmlFor="normalizationMode">Normalization</label>
@@ -740,34 +982,33 @@ function AnalyticsPage({ token, selectedDataset, processingSettings }) {
             <option value="ZScore">Z-Score</option>
           </select>
 
-          <label className="form-label fw-semibold" htmlFor="binSize">Bin Size</label>
+          <label className="form-label fw-semibold" htmlFor="aggregationMethod">Aggregation Method</label>
+          <select
+            id="aggregationMethod"
+            className="form-select form-select-sm mb-3"
+            value={aggregationMethod}
+            onChange={(event) => setAggregationMethod(event.target.value)}
+            disabled={isStreaming}
+          >
+            <option value="Average">Average</option>
+            <option value="Sum">Sum</option>
+            <option value="Min">Minimum</option>
+            <option value="Max">Maximum</option>
+            <option value="Count">Count</option>
+            <option value="Median">Median</option>
+          </select>
+
+          <label className="form-label fw-semibold" htmlFor="binSize">Records per Aggregation Bin</label>
           <input
             id="binSize"
-            className="form-control form-control-sm mb-4"
+            className="form-control form-control-sm"
             type="number"
             min="1"
             value={binSize}
             onChange={(event) => setBinSize(event.target.value)}
             disabled={isStreaming}
           />
-
-          <hr />
-
-          <h2 className="h6 mb-3">Categories</h2>
-          {Object.entries(categories).map(([key, checked], index) => (
-            <div className="form-check mb-2" key={key}>
-              <input
-                className="form-check-input"
-                type="checkbox"
-                id={key}
-                checked={checked}
-                onChange={(event) => setCategories((current) => ({ ...current, [key]: event.target.checked }))}
-              />
-              <label className="form-check-label" htmlFor={key}>
-                Category {String.fromCharCode(65 + index)}
-              </label>
-            </div>
-          ))}
+          <div className="form-text mb-4">Use 1 to keep every record; larger values reduce dense datasets.</div>
 
           <hr />
 
@@ -840,7 +1081,7 @@ function AnalyticsPage({ token, selectedDataset, processingSettings }) {
               <div>
                 <h3 className="h6 mb-1">Visualization Job</h3>
                 <div className="small text-secondary">
-                  {job.stage} · {formatRecordProgress(job)}
+                  {job.stage} / {formatRecordProgress(job)}
                 </div>
               </div>
               <div className="small text-secondary text-end">
@@ -865,8 +1106,8 @@ function AnalyticsPage({ token, selectedDataset, processingSettings }) {
               {job.points.length > 0 && (
                 <DatasetChart
                   chartType={chartType}
-                  points={job.points}
-                  yAxisColumn={yAxisColumn || 'Value'}
+                  points={visiblePoints}
+                  yAxisColumns={selectedYAxisColumns.length > 0 ? selectedYAxisColumns : ['Value']}
                 />
               )}
               {job.points.length === 0 && (
@@ -887,15 +1128,24 @@ function AnalyticsPage({ token, selectedDataset, processingSettings }) {
         <div className="card border-0 shadow-sm">
           <div className="card-body">
             <div className="d-flex justify-content-between align-items-center mb-3">
-              <h3 className="h6 mb-0">Timeline Zoom</h3>
+              <h3 className="h6 mb-0">Streamed Data Range</h3>
               <span className="small text-secondary">
-                Showing {job.points.length.toLocaleString()} streamed data points
+                Showing {visiblePoints.length.toLocaleString()} of {totalPointCount.toLocaleString()} chart points
               </span>
             </div>
-            <input className="form-range range-dark" type="range" min="1" max={Math.max(1, job.points.length)} value={Math.max(1, job.points.length)} readOnly />
+            <input
+              className="form-range range-dark"
+              type="range"
+              min="1"
+              max={Math.max(1, totalPointCount)}
+              value={Math.max(1, visiblePointCount || totalPointCount)}
+              onChange={(event) => setVisiblePointCount(Number(event.target.value))}
+              disabled={totalPointCount === 0}
+              aria-label="Visible streamed data range"
+            />
             <div className="d-flex justify-content-between small text-secondary">
-              <span>{job.points[0]?.x ?? 'Start'}</span>
-              <span>{job.points[job.points.length - 1]?.x ?? 'End'}</span>
+              <span>{formatChartAxisValue(visiblePoints[0]?.x) ?? 'Start'}</span>
+              <span>{formatChartAxisValue(visiblePoints[visiblePoints.length - 1]?.x) ?? 'End'}</span>
             </div>
           </div>
         </div>
@@ -935,8 +1185,12 @@ function EmptyState({ icon, title, description }) {
   );
 }
 
-function DatasetChart({ chartType, points, yAxisColumn }) {
+function DatasetChart({ chartType, points, yAxisColumns }) {
   const chartRef = useRef(null);
+  const series = useMemo(
+    () => buildChartSeries(points, yAxisColumns, chartType),
+    [chartType, points, yAxisColumns],
+  );
 
   useEffect(() => {
     if (!chartRef.current) {
@@ -954,27 +1208,37 @@ function DatasetChart({ chartType, points, yAxisColumn }) {
       chart = initChart(chartRef.current);
       chart.setOption({
         color: ['#0d6efd', '#00b894'],
-        tooltip: { trigger: 'axis' },
-        legend: { bottom: 0 },
-        grid: { left: 48, right: 24, top: 24, bottom: 56 },
+        tooltip: {
+          trigger: 'axis',
+          valueFormatter: formatChartNumber,
+        },
+        legend: {
+          type: 'scroll',
+          bottom: 0,
+          left: 48,
+          right: 24,
+          itemGap: 12,
+          pageIconSize: 10,
+          formatter: formatChartLegendLabel,
+          textStyle: {
+            width: 120,
+            overflow: 'truncate',
+          },
+        },
+        grid: { left: 48, right: 24, top: 24, bottom: 48 },
         xAxis: {
           type: 'category',
-          boundaryGap: false,
-          data: points.map((point) => point.x),
+          boundaryGap: chartType === 'bar',
+          data: points.map((point) => formatChartAxisValue(point.x)),
         },
         yAxis: {
           type: 'value',
+          axisLabel: {
+            formatter: formatChartNumber,
+          },
           splitLine: { lineStyle: { type: 'dashed' } },
         },
-        series: [
-          {
-            name: yAxisColumn,
-            type: chartType,
-            showSymbol: true,
-            symbolSize: 6,
-            data: points.map((point) => point.y),
-          },
-        ],
+        series,
       });
     });
 
@@ -986,7 +1250,7 @@ function DatasetChart({ chartType, points, yAxisColumn }) {
       window.removeEventListener('resize', handleResize);
       chart?.dispose();
     };
-  }, [chartType, points, yAxisColumn]);
+  }, [chartType, points, series]);
 
   return <div ref={chartRef} className="chart-canvas" role="img" aria-label="Dataset line chart" />;
 }
@@ -1110,6 +1374,22 @@ function SettingsPage({ settings, onSave }) {
                 </select>
               </div>
               <div className="col-md-6">
+                <label className="form-label fw-semibold" htmlFor="settingsAggregationMethod">Aggregation Method</label>
+                <select
+                  id="settingsAggregationMethod"
+                  className="form-select"
+                  value={draft.aggregationMethod}
+                  onChange={(event) => updateDraft('aggregationMethod', event.target.value)}
+                >
+                  <option value="Average">Average</option>
+                  <option value="Sum">Sum</option>
+                  <option value="Min">Minimum</option>
+                  <option value="Max">Maximum</option>
+                  <option value="Count">Count</option>
+                  <option value="Median">Median</option>
+                </select>
+              </div>
+              <div className="col-md-6">
                 <label className="form-label fw-semibold" htmlFor="settingsChartType">Chart Type</label>
                 <select
                   id="settingsChartType"
@@ -1190,6 +1470,61 @@ function formatDate(value) {
   }).format(new Date(value));
 }
 
+function formatChartAxisValue(value) {
+  if (value === null || value === undefined || value === '') {
+    return null;
+  }
+
+  const text = String(value);
+  const date = parseChartDate(text);
+  if (!date) {
+    return text;
+  }
+
+  return new Intl.DateTimeFormat('en', {
+    month: 'short',
+    day: 'numeric',
+  }).format(date);
+}
+
+function formatChartLegendLabel(name) {
+  const text = String(name);
+  const parts = text.split(/\s+·\s+/);
+  if (parts.length !== 2) {
+    return text;
+  }
+
+  const [category, metric] = parts;
+  return `${metric} / ${category}`;
+}
+
+function formatChartNumber(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    return value;
+  }
+
+  return new Intl.NumberFormat('en', {
+    maximumFractionDigits: 2,
+  }).format(number);
+}
+
+function parseChartDate(value) {
+  const dayFirstMatch = value.match(/^(\d{2})\/(\d{2})\/(\d{4})(?:\s|$)/);
+  if (dayFirstMatch) {
+    const [, day, month, year] = dayFirstMatch;
+    return new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+  }
+
+  const isoDateMatch = value.match(/^(\d{4})-(\d{2})-(\d{2})(?:T|\s|$)/);
+  if (isoDateMatch) {
+    const [, year, month, day] = isoDateMatch;
+    return new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+  }
+
+  return null;
+}
+
 function createEmptyJobState() {
   return {
     jobId: '',
@@ -1219,7 +1554,7 @@ function getVisualizationValidationMessage({
   hasNumericColumns,
   datasetIsReady,
   xAxisColumn,
-  yAxisColumn,
+  selectedYAxisColumns,
 }) {
   if (!selectedDataset) {
     return 'Select a dataset before running analytics.';
@@ -1237,11 +1572,42 @@ function getVisualizationValidationMessage({
     return 'Select a dataset with at least one numeric column.';
   }
 
-  if (!xAxisColumn || !yAxisColumn) {
-    return 'Select both x-axis and y-axis columns.';
+  if (!xAxisColumn || selectedYAxisColumns.length === 0) {
+    return 'Select an x-axis column and at least one metric series.';
   }
 
   return '';
+}
+
+function toggleMetricColumn(current, columnName, isSelected) {
+  if (isSelected) {
+    return current.includes(columnName) ? current : [...current, columnName];
+  }
+
+  return current.filter((column) => column !== columnName);
+}
+
+function buildChartSeries(points, fallbackColumns, chartType) {
+  const seriesNames = new Set();
+  for (const point of points) {
+    for (const name of Object.keys(point.seriesValues ?? {})) {
+      seriesNames.add(name);
+    }
+  }
+
+  if (seriesNames.size === 0) {
+    for (const column of fallbackColumns) {
+      seriesNames.add(column);
+    }
+  }
+
+  return [...seriesNames].map((seriesName) => ({
+    name: seriesName,
+    type: chartType,
+    showSymbol: true,
+    symbolSize: 6,
+    data: points.map((point) => point.seriesValues?.[seriesName] ?? point.y ?? null),
+  }));
 }
 
 function formatRecordProgress(job) {
@@ -1292,7 +1658,7 @@ function applyStreamEvent(current, streamEvent) {
   return next;
 }
 
-async function readVisualizationStream(streamUrl, token, signal, onEvent) {
+async function readVisualizationStream(streamUrl, token, signal, onEvent, onUnauthorized) {
   const response = await fetch(new URL(streamUrl, apiBaseUrl), {
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1302,7 +1668,12 @@ async function readVisualizationStream(streamUrl, token, signal, onEvent) {
   });
 
   if (!response.ok) {
-    throw new Error(await readApiError(response));
+    const message = await readApiError(response);
+    if (response.status === 401) {
+      onUnauthorized?.(message);
+    }
+
+    throw new ApiError(message, response.status);
   }
 
   if (!response.body) {

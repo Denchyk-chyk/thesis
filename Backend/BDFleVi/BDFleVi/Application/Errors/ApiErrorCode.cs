@@ -6,6 +6,7 @@ public enum ApiErrorCode
     NotFound,
     Forbidden,
     Conflict,
+    RateLimitExceeded,
     UnsupportedFormat,
     InternalError
 }

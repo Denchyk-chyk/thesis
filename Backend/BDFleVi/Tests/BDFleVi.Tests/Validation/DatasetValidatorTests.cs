@@ -4,6 +4,7 @@ using BDFleVi.Application.Errors;
 using BDFleVi.Application.Validation;
 using BDFleVi.Domain.Datasets;
 using BDFleVi.Domain.Preprocessing;
+using System.Text;
 
 namespace BDFleVi.Tests.Validation;
 
@@ -107,6 +108,83 @@ public sealed class DatasetValidatorTests
     }
 
     [Fact]
+    public async Task ValidateUploadAsync_RejectsFileNameWithPathSegments()
+    {
+        var request = new DatasetUploadRequest(
+            "user-1",
+            "folder/sample.csv",
+            "text/csv",
+            DatasetFileFormat.Csv,
+            new MemoryStream([1]));
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() =>
+            validator.ValidateUploadAsync(request, CancellationToken.None));
+
+        AssertValidation(exception, "Dataset file name must not contain path segments.");
+    }
+
+    [Fact]
+    public async Task ValidateUploadAsync_RejectsMismatchedContentType()
+    {
+        var request = new DatasetUploadRequest(
+            "user-1",
+            "sample.csv",
+            "application/json",
+            DatasetFileFormat.Csv,
+            new MemoryStream([1]));
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() =>
+            validator.ValidateUploadAsync(request, CancellationToken.None));
+
+        AssertValidation(exception, "Dataset content type is not allowed for the selected file format.");
+    }
+
+    [Fact]
+    public async Task ValidateUploadAsync_RejectsJsonPayloadForCsvUpload()
+    {
+        var request = new DatasetUploadRequest(
+            "user-1",
+            "sample.csv",
+            "text/csv",
+            DatasetFileFormat.Csv,
+            TextStream("{\"value\":1}"));
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() =>
+            validator.ValidateUploadAsync(request, CancellationToken.None));
+
+        AssertValidation(exception, "CSV uploads must not contain JSON content.");
+    }
+
+    [Fact]
+    public async Task ValidateUploadAsync_AcceptsSupportedJsonUpload()
+    {
+        var request = new DatasetUploadRequest(
+            "user-1",
+            "sample.json",
+            "application/json; charset=utf-8",
+            DatasetFileFormat.Json,
+            TextStream(" [{\"value\":1}]"));
+
+        await validator.ValidateUploadAsync(request, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task ValidateUploadAsync_RejectsNonJsonPayloadForJsonUpload()
+    {
+        var request = new DatasetUploadRequest(
+            "user-1",
+            "sample.json",
+            "application/json",
+            DatasetFileFormat.Json,
+            TextStream("value,amount"));
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() =>
+            validator.ValidateUploadAsync(request, CancellationToken.None));
+
+        AssertValidation(exception, "JSON uploads must start with an object or array.");
+    }
+
+    [Fact]
     public async Task ValidatePreprocessingAsync_AcceptsValidOptions()
     {
         await validator.ValidatePreprocessingAsync(ValidOptions(), Columns(), CancellationToken.None);
@@ -124,6 +202,48 @@ public sealed class DatasetValidatorTests
             validator.ValidatePreprocessingAsync(options, Columns(), CancellationToken.None));
 
         AssertValidation(exception, "Null handling mode '999' is not supported.");
+    }
+
+    [Fact]
+    public async Task ValidatePreprocessingAsync_AcceptsMultipleNumericYAxisColumnsAndCategory()
+    {
+        var options = ValidOptions() with
+        {
+            YAxisColumns = ["value", "cost"],
+            CategoryColumn = "category",
+            AggregationMethod = AggregationMethod.Median,
+            ChartType = "scatter"
+        };
+
+        await validator.ValidatePreprocessingAsync(options, Columns(), CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task ValidatePreprocessingAsync_RejectsUnsupportedAggregationMethod()
+    {
+        var options = ValidOptions() with
+        {
+            AggregationMethod = (AggregationMethod)999
+        };
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() =>
+            validator.ValidatePreprocessingAsync(options, Columns(), CancellationToken.None));
+
+        AssertValidation(exception, "Aggregation method '999' is not supported.");
+    }
+
+    [Fact]
+    public async Task ValidatePreprocessingAsync_RejectsUnsupportedChartType()
+    {
+        var options = ValidOptions() with
+        {
+            ChartType = "pie"
+        };
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() =>
+            validator.ValidatePreprocessingAsync(options, Columns(), CancellationToken.None));
+
+        AssertValidation(exception, "Chart type 'pie' is not supported.");
     }
 
     [Theory]
@@ -168,6 +288,34 @@ public sealed class DatasetValidatorTests
             validator.ValidatePreprocessingAsync(options, Columns(), CancellationToken.None));
 
         AssertValidation(exception, "Y-axis column 'category' must be numeric.");
+    }
+
+    [Fact]
+    public async Task ValidatePreprocessingAsync_RejectsTextColumnInsideMultipleYAxisColumns()
+    {
+        var options = ValidOptions() with
+        {
+            YAxisColumns = ["value", "category"]
+        };
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() =>
+            validator.ValidatePreprocessingAsync(options, Columns(), CancellationToken.None));
+
+        AssertValidation(exception, "Y-axis column 'category' must be numeric.");
+    }
+
+    [Fact]
+    public async Task ValidatePreprocessingAsync_RejectsUnknownCategoryColumn()
+    {
+        var options = ValidOptions() with
+        {
+            CategoryColumn = "missing"
+        };
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() =>
+            validator.ValidatePreprocessingAsync(options, Columns(), CancellationToken.None));
+
+        AssertValidation(exception, "Category column 'missing' does not exist in the dataset.");
     }
 
     [Fact]
@@ -286,6 +434,7 @@ public sealed class DatasetValidatorTests
         [
             new DatasetColumn("day", DatasetColumnType.Number, false),
             new DatasetColumn("value", DatasetColumnType.Number, false),
+            new DatasetColumn("cost", DatasetColumnType.Number, false),
             new DatasetColumn("category", DatasetColumnType.Text, false)
         ];
     }
@@ -295,6 +444,11 @@ public sealed class DatasetValidatorTests
         Assert.Equal(ApiErrorCode.ValidationFailed, exception.Code);
         Assert.Equal(400, exception.StatusCode);
         Assert.Equal(message, exception.Message);
+    }
+
+    private static MemoryStream TextStream(string value)
+    {
+        return new MemoryStream(Encoding.UTF8.GetBytes(value));
     }
 
     private sealed class UnreadableStream : MemoryStream

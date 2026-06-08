@@ -16,7 +16,7 @@ public sealed class VisualizationStreamProcessorTests
         var records = new[]
         {
             Record(1, 10),
-            Record(2, null),
+            Record(2, (double?)null),
             Record(3, 30),
             Record(4, 40)
         };
@@ -91,6 +91,122 @@ public sealed class VisualizationStreamProcessorTests
         Assert.Equal(100, events.Last().ProgressPercent);
     }
 
+    [Fact]
+    public async Task StreamAsync_AggregatesMultipleSeriesWithSelectedMethod()
+    {
+        var processor = new VisualizationStreamProcessor();
+        var records = new[]
+        {
+            Record(1, ("revenue", 10), ("cost", 4)),
+            Record(2, ("revenue", 20), ("cost", 6)),
+            Record(3, ("revenue", 30), ("cost", 8)),
+            Record(4, ("revenue", 50), ("cost", 10))
+        };
+        var options = new PreprocessingOptionsDto(
+            NullHandlingMode.Drop,
+            NormalizationMode.None,
+            BinSize: 2,
+            XAxisColumn: "day",
+            YAxisColumn: "revenue",
+            Filters: [])
+        {
+            AggregationMethod = AggregationMethod.Sum,
+            YAxisColumns = ["revenue", "cost"],
+            ChartType = "bar"
+        };
+
+        var events = await ReadAllAsync(processor.StreamAsync(
+            "job-1",
+            "dataset-1",
+            records.Length,
+            token => Stream(records, token),
+            options,
+            CancellationToken.None));
+
+        var points = events.Where(streamEvent => streamEvent.Type == VisualizationStreamEventTypes.Point).Select(streamEvent => streamEvent.Point!).ToArray();
+
+        Assert.Equal(2, points.Length);
+        Assert.Equal(30d, points[0].SeriesValues["revenue"]);
+        Assert.Equal(10d, points[0].SeriesValues["cost"]);
+        Assert.Equal(80d, points[1].SeriesValues["revenue"]);
+        Assert.Equal(18d, points[1].SeriesValues["cost"]);
+    }
+
+    [Fact]
+    public async Task StreamAsync_GroupsSeriesByCategoryColumn()
+    {
+        var processor = new VisualizationStreamProcessor();
+        var records = new[]
+        {
+            Record(1, 10, "A"),
+            Record(2, 20, "B"),
+            Record(3, 30, "A"),
+            Record(4, 50, "B")
+        };
+        var options = new PreprocessingOptionsDto(
+            NullHandlingMode.Drop,
+            NormalizationMode.None,
+            BinSize: 4,
+            XAxisColumn: "day",
+            YAxisColumn: "value",
+            Filters: [])
+        {
+            CategoryColumn = "category"
+        };
+
+        var events = await ReadAllAsync(processor.StreamAsync(
+            "job-1",
+            "dataset-1",
+            records.Length,
+            token => Stream(records, token),
+            options,
+            CancellationToken.None));
+
+        var point = events.Single(streamEvent => streamEvent.Type == VisualizationStreamEventTypes.Point).Point!;
+
+        Assert.Equal(20d, point.SeriesValues["A · value"]);
+        Assert.Equal(35d, point.SeriesValues["B · value"]);
+    }
+
+    [Theory]
+    [InlineData(AggregationMethod.Min, 10)]
+    [InlineData(AggregationMethod.Max, 50)]
+    [InlineData(AggregationMethod.Count, 4)]
+    [InlineData(AggregationMethod.Median, 25)]
+    public async Task StreamAsync_AppliesAggregationMethod(AggregationMethod method, double expected)
+    {
+        var processor = new VisualizationStreamProcessor();
+        var records = new[]
+        {
+            Record(1, 10),
+            Record(2, 20),
+            Record(3, 30),
+            Record(4, 50)
+        };
+        var options = new PreprocessingOptionsDto(
+            NullHandlingMode.Drop,
+            NormalizationMode.None,
+            BinSize: 4,
+            XAxisColumn: "day",
+            YAxisColumn: "value",
+            Filters: [])
+        {
+            AggregationMethod = method
+        };
+
+        var events = await ReadAllAsync(processor.StreamAsync(
+            "job-1",
+            "dataset-1",
+            records.Length,
+            token => Stream(records, token),
+            options,
+            CancellationToken.None));
+
+        var point = events.Single(streamEvent => streamEvent.Type == VisualizationStreamEventTypes.Point).Point!;
+
+        Assert.Equal(expected, point.SeriesValues["value"]);
+    }
+
     private static async Task<IReadOnlyCollection<VisualizationStreamEventDto>> ReadAllAsync(
         IAsyncEnumerable<VisualizationStreamEventDto> events)
     {
@@ -124,5 +240,32 @@ public sealed class VisualizationStreamProcessorTests
                 ["day"] = day,
                 ["value"] = value
             });
+    }
+
+    private static DatasetRecord Record(double day, double value, string category)
+    {
+        return new DatasetRecord(
+            "dataset-1",
+            new Dictionary<string, object?>
+            {
+                ["day"] = day,
+                ["value"] = value,
+                ["category"] = category
+            });
+    }
+
+    private static DatasetRecord Record(double day, params (string Column, double Value)[] values)
+    {
+        var recordValues = new Dictionary<string, object?>
+        {
+            ["day"] = day
+        };
+
+        foreach (var value in values)
+        {
+            recordValues[value.Column] = value.Value;
+        }
+
+        return new DatasetRecord("dataset-1", recordValues);
     }
 }

@@ -118,7 +118,10 @@ public sealed class MongoVisualizationJobRepository : IVisualizationJobRepositor
         }
     }
 
-    public async Task DeleteTerminalJobsOlderThanAsync(DateTimeOffset cutoff, CancellationToken cancellationToken)
+    public async Task<long> DeleteTerminalJobsOlderThanAsync(
+        DateTimeOffset cutoff,
+        int maxJobs,
+        CancellationToken cancellationToken)
     {
         var terminalStatuses = new[]
         {
@@ -130,20 +133,24 @@ public sealed class MongoVisualizationJobRepository : IVisualizationJobRepositor
             Builders<VisualizationJobDocument>.Filter.Lt(job => job.CompletedAt, cutoff);
         var expiredJobIds = await jobsCollection
             .Find(filter)
+            .SortBy(job => job.CompletedAt)
+            .Limit(Math.Max(1, maxJobs))
             .Project(job => job.Id)
             .ToListAsync(cancellationToken);
 
         if (expiredJobIds.Count == 0)
         {
-            return;
+            return 0;
         }
 
-        await jobsCollection.DeleteManyAsync(
+        var deletedJobs = await jobsCollection.DeleteManyAsync(
             job => expiredJobIds.Contains(job.Id),
             cancellationToken);
         await eventsCollection.DeleteManyAsync(
             streamEvent => expiredJobIds.Contains(streamEvent.JobId),
             cancellationToken);
+
+        return deletedJobs.DeletedCount;
     }
 
     private sealed class VisualizationJobDocument

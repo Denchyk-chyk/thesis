@@ -13,4 +13,13 @@ public sealed record PreprocessingOptionsDto(
     [Required]
     string YAxisColumn,
     [Required]
-    IReadOnlyCollection<FilterRuleDto> Filters);
+    IReadOnlyCollection<FilterRuleDto> Filters)
+{
+    public AggregationMethod AggregationMethod { get; init; } = AggregationMethod.Average;
+
+    public IReadOnlyCollection<string> YAxisColumns { get; init; } = [];
+
+    public string? CategoryColumn { get; init; }
+
+    public string ChartType { get; init; } = "line";
+}
