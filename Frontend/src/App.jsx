@@ -1978,7 +1978,17 @@ function formatJobStage(stage) {
     Interrupted: 'Visualization interrupted',
   };
 
-  return labels[stage] ?? stage ?? 'Preparing visualization';
+  if (!stage) {
+    return 'Preparing visualization';
+  }
+
+  return labels[stage] ?? splitPascalCase(stage);
+}
+
+function splitPascalCase(value) {
+  return String(value)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
 }
 
 function getJobStatusHint(status) {

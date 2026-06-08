@@ -16,6 +16,7 @@ namespace BDFleVi.Controllers;
 [Route(ApiRoutes.V1 + "/visualizations")]
 public sealed class VisualizationsController : ControllerBase
 {
+    private static readonly TimeSpan StreamFlushInterval = TimeSpan.FromSeconds(1);
     private static readonly JsonSerializerOptions StreamJsonOptions = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter() }
@@ -74,27 +75,58 @@ public sealed class VisualizationsController : ControllerBase
 
         try
         {
+            var lastFlushAt = DateTimeOffset.UtcNow - StreamFlushInterval;
+            var pendingEventCount = 0;
+            var pendingPointCount = 0;
+
             await foreach (var streamEvent in visualizationJobService.StreamAsync(jobId, GetOwnerId(), cancellationToken))
             {
                 await JsonSerializer.SerializeAsync(Response.Body, streamEvent, StreamJsonOptions, cancellationToken);
                 await Response.WriteAsync("\n", cancellationToken);
+
+                pendingEventCount++;
+                if (streamEvent.Point is not null)
+                {
+                    pendingPointCount++;
+                }
+
+                var shouldFlush = IsTerminalStreamEvent(streamEvent) ||
+                    DateTimeOffset.UtcNow - lastFlushAt >= StreamFlushInterval;
+                if (!shouldFlush)
+                {
+                    continue;
+                }
+
                 await Response.Body.FlushAsync(cancellationToken);
+                lastFlushAt = DateTimeOffset.UtcNow;
+
                 logger.LogInformation(
-                    "Visualization stream sent: jobId={JobId}, type={EventType}, status={Status}, stage={Stage}, progress={ProgressPercent}%, records={ProcessedRecords}/{TotalRecords}, hasPoint={HasPoint}",
+                    "Visualization stream flushed: jobId={JobId}, events={EventCount}, points={PointCount}, lastType={EventType}, status={Status}, stage={Stage}, progress={ProgressPercent}%, records={ProcessedRecords}/{TotalRecords}",
                     streamEvent.JobId,
+                    pendingEventCount,
+                    pendingPointCount,
                     streamEvent.Type,
                     streamEvent.Status,
                     streamEvent.Stage,
                     streamEvent.ProgressPercent,
                     streamEvent.ProcessedRecords,
-                    streamEvent.TotalRecords,
-                    streamEvent.Point is not null);
+                    streamEvent.TotalRecords);
+
+                pendingEventCount = 0;
+                pendingPointCount = 0;
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Client disconnected or canceled the stream. The job state is handled separately by the job service.
         }
+    }
+
+    private static bool IsTerminalStreamEvent(VisualizationStreamEventDto streamEvent)
+    {
+        return string.Equals(streamEvent.Type, VisualizationStreamEventTypes.Completed, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(streamEvent.Type, VisualizationStreamEventTypes.Error, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(streamEvent.Type, VisualizationStreamEventTypes.Canceled, StringComparison.OrdinalIgnoreCase);
     }
 
     private string GetOwnerId()
