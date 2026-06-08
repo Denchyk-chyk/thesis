@@ -1196,42 +1196,42 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
           </div>
         </div>
 
-        <div className="card border-0 shadow-sm">
-          <div className="card-body">
-            <div className="d-flex justify-content-between align-items-center mb-3">
-              <h3 className="h6 mb-0">Streamed Data Range</h3>
-              <span className="small text-secondary">
-                Showing {visiblePoints.length.toLocaleString()} of {totalPointCount.toLocaleString()} chart points
-              </span>
-            </div>
-            <div className="dual-range">
-              <input
-                className="form-range range-dark"
-                type="range"
-                min="1"
-                max={Math.max(1, totalPointCount)}
-                value={totalPointCount === 0 ? 1 : effectiveVisiblePointRange.start + 1}
-                onChange={(event) => updateVisibleRangeStart(Number(event.target.value))}
-                disabled={totalPointCount === 0}
-                aria-label="Visible streamed data range start"
-              />
-              <input
-                className="form-range range-dark"
-                type="range"
-                min="1"
-                max={Math.max(1, totalPointCount)}
-                value={totalPointCount === 0 ? 1 : effectiveVisiblePointRange.end}
-                onChange={(event) => updateVisibleRangeEnd(Number(event.target.value))}
-                disabled={totalPointCount === 0}
-                aria-label="Visible streamed data range end"
-              />
-            </div>
-            <div className="d-flex justify-content-between small text-secondary">
-              <span>{formatChartAxisValue(visiblePoints[0]?.x) ?? 'Start'}</span>
-              <span>{formatChartAxisValue(visiblePoints[visiblePoints.length - 1]?.x) ?? 'End'}</span>
+        {totalPointCount > 0 && (
+          <div className="card border-0 shadow-sm">
+            <div className="card-body">
+              <div className="d-flex justify-content-between align-items-center mb-3">
+                <h3 className="h6 mb-0">Streamed Data Range</h3>
+                <span className="small text-secondary">
+                  Showing {visiblePoints.length.toLocaleString()} of {totalPointCount.toLocaleString()} chart points
+                </span>
+              </div>
+              <div className="dual-range">
+                <input
+                  className="form-range range-dark"
+                  type="range"
+                  min="1"
+                  max={Math.max(1, totalPointCount)}
+                  value={effectiveVisiblePointRange.start + 1}
+                  onChange={(event) => updateVisibleRangeStart(Number(event.target.value))}
+                  aria-label="Visible streamed data range start"
+                />
+                <input
+                  className="form-range range-dark"
+                  type="range"
+                  min="1"
+                  max={Math.max(1, totalPointCount)}
+                  value={effectiveVisiblePointRange.end}
+                  onChange={(event) => updateVisibleRangeEnd(Number(event.target.value))}
+                  aria-label="Visible streamed data range end"
+                />
+              </div>
+              <div className="d-flex justify-content-between small text-secondary">
+                <span>{formatChartAxisValue(visiblePoints[0]?.x) ?? 'Start'}</span>
+                <span>{formatChartAxisValue(visiblePoints[visiblePoints.length - 1]?.x) ?? 'End'}</span>
+              </div>
             </div>
           </div>
-        </div>
+        )}
       </div>
     </section>
   );
