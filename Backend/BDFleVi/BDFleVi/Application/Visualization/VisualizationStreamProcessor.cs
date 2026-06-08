@@ -20,13 +20,14 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
         var seriesData = new Dictionary<string, List<double?>>(StringComparer.OrdinalIgnoreCase);
         var xAxis = new List<string>();
         VisualizationMetadataDto? metadata = null;
+        var payloadOptions = options with { StreamingStrategy = StreamingStrategies.Chronological };
 
         await foreach (var streamEvent in StreamAsync(
             "sync",
             datasetId,
             sourceRecordCount,
             sourceFactory,
-            options,
+            payloadOptions,
             cancellationToken))
         {
             if (streamEvent.Point is not null)
@@ -277,6 +278,11 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
         yield return pass.Start(jobId, sourceRecordCount);
 
         var scannedRecords = 0;
+        var emitOverviewFirst = string.Equals(
+            options.StreamingStrategy,
+            StreamingStrategies.OverviewFirst,
+            StringComparison.OrdinalIgnoreCase);
+        List<VisualizationPointDto>? bufferedPoints = emitOverviewFirst ? [] : null;
         var aggregator = new BinnedPointAggregator(options);
         var interpolationState = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
 
@@ -289,14 +295,27 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
                 TryApplyNullHandling(sourceRecord, options, meanValues, interpolationState, out var nullHandledRecord))
             {
                 var record = ApplyNormalization(nullHandledRecord, options, normalizationStats);
-                point = aggregator.Add(record);
+                var xAxisValue = nullHandledRecord.Values.GetValueOrDefault(options.XAxisColumn);
+                point = aggregator.Add(record, xAxisValue);
             }
 
             var progressPercent = pass.EstimatePercent(scannedRecords, sourceRecordCount);
             if (point is not null)
             {
-                pass.MarkReported(progressPercent);
-                yield return Point(jobId, progressPercent, scannedRecords, sourceRecordCount, point);
+                if (emitOverviewFirst)
+                {
+                    bufferedPoints!.Add(point);
+                    var progress = pass.TryProgress(jobId, scannedRecords, sourceRecordCount);
+                    if (progress is not null)
+                    {
+                        yield return progress;
+                    }
+                }
+                else
+                {
+                    pass.MarkReported(progressPercent);
+                    yield return Point(jobId, progressPercent, scannedRecords, sourceRecordCount, point);
+                }
             }
             else
             {
@@ -312,14 +331,77 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
         if (finalPoint is not null)
         {
             var progressPercent = pass.EstimatePercent(scannedRecords, sourceRecordCount);
-            pass.MarkReported(progressPercent);
-            yield return Point(jobId, progressPercent, scannedRecords, sourceRecordCount, finalPoint);
+            if (emitOverviewFirst)
+            {
+                bufferedPoints!.Add(finalPoint);
+                var progress = pass.TryProgress(jobId, scannedRecords, sourceRecordCount);
+                if (progress is not null)
+                {
+                    yield return progress;
+                }
+            }
+            else
+            {
+                pass.MarkReported(progressPercent);
+                yield return Point(jobId, progressPercent, scannedRecords, sourceRecordCount, finalPoint);
+            }
+        }
+
+        if (emitOverviewFirst)
+        {
+            foreach (var point in OrderOverviewFirst(bufferedPoints!))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return Point(jobId, pass.EndPercent, scannedRecords, sourceRecordCount, point);
+            }
         }
 
         var completedProgress = pass.Complete(jobId, scannedRecords, sourceRecordCount);
         if (completedProgress is not null)
         {
             yield return completedProgress;
+        }
+    }
+
+    private static IEnumerable<VisualizationPointDto> OrderOverviewFirst(IReadOnlyList<VisualizationPointDto> points)
+    {
+        if (points.Count <= 2)
+        {
+            return points;
+        }
+
+        return EnumerateOverviewFirstIndexes(points.Count).Select(index => points[index]);
+    }
+
+    private static IEnumerable<int> EnumerateOverviewFirstIndexes(int pointCount)
+    {
+        var emitted = new bool[pointCount];
+        var segments = new Queue<(int Start, int End)>();
+
+        yield return 0;
+        emitted[0] = true;
+
+        yield return pointCount - 1;
+        emitted[pointCount - 1] = true;
+
+        segments.Enqueue((0, pointCount - 1));
+        while (segments.Count > 0)
+        {
+            var (start, end) = segments.Dequeue();
+            if (end - start <= 1)
+            {
+                continue;
+            }
+
+            var middle = start + ((end - start) / 2);
+            if (!emitted[middle])
+            {
+                emitted[middle] = true;
+                yield return middle;
+            }
+
+            segments.Enqueue((start, middle));
+            segments.Enqueue((middle, end));
         }
     }
 
@@ -676,11 +758,11 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
             yAxisColumns = GetYAxisColumns(options);
         }
 
-        public VisualizationPointDto? Add(DatasetRecord record)
+        public VisualizationPointDto? Add(DatasetRecord record, object? xAxisValue)
         {
             if (currentBinCount == 0)
             {
-                firstXAxisValue = record.Values.GetValueOrDefault(options.XAxisColumn) ?? $"Bin {currentBinIndex + 1}";
+                firstXAxisValue = xAxisValue ?? $"Bin {currentBinIndex + 1}";
             }
 
             var categoryValue = string.IsNullOrWhiteSpace(options.CategoryColumn)

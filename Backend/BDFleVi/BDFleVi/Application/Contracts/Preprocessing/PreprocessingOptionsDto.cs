@@ -22,4 +22,6 @@ public sealed record PreprocessingOptionsDto(
     public string? CategoryColumn { get; init; }
 
     public string ChartType { get; init; } = "line";
+
+    public string StreamingStrategy { get; init; } = StreamingStrategies.OverviewFirst;
 }

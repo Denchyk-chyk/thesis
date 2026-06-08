@@ -6,6 +6,8 @@ const authStorageKey = 'bdflevi.auth';
 const processingSettingsStorageKey = 'bdflevi.processingSettings';
 const maxBrowserTimeoutMilliseconds = 2_147_483_647;
 const tokenRefreshLeadTimeMilliseconds = 60_000;
+const defaultChartRedrawIntervalSeconds = 2;
+const streamingStrategyOptions = ['OverviewFirst', 'Chronological'];
 
 const defaultProcessingSettings = {
   chartType: 'line',
@@ -13,6 +15,8 @@ const defaultProcessingSettings = {
   normalizationMode: 'None',
   aggregationMethod: 'Average',
   binSize: 100,
+  chartRedrawIntervalSeconds: defaultChartRedrawIntervalSeconds,
+  streamingStrategy: 'OverviewFirst',
 };
 
 const navItems = [
@@ -100,6 +104,13 @@ function normalizeProcessingSettings(settings) {
       ? settings.aggregationMethod
       : defaultProcessingSettings.aggregationMethod,
     binSize: Math.max(1, Number(settings.binSize) || defaultProcessingSettings.binSize),
+    chartRedrawIntervalSeconds: Math.max(
+      0.25,
+      Number(settings.chartRedrawIntervalSeconds) || defaultProcessingSettings.chartRedrawIntervalSeconds,
+    ),
+    streamingStrategy: streamingStrategyOptions.includes(settings.streamingStrategy)
+      ? settings.streamingStrategy
+      : defaultProcessingSettings.streamingStrategy,
   };
 }
 
@@ -678,12 +689,13 @@ function DatasetsPage({
 }
 
 function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionExpired }) {
-  const [viewMode, setViewMode] = useState('aggregated');
   const [chartType, setChartType] = useState(processingSettings.chartType);
   const [nullHandlingMode, setNullHandlingMode] = useState(processingSettings.nullHandlingMode);
   const [normalizationMode, setNormalizationMode] = useState(processingSettings.normalizationMode);
   const [aggregationMethod, setAggregationMethod] = useState(processingSettings.aggregationMethod);
   const [binSize, setBinSize] = useState(processingSettings.binSize);
+  const [chartRedrawIntervalSeconds, setChartRedrawIntervalSeconds] = useState(processingSettings.chartRedrawIntervalSeconds);
+  const [streamingStrategy, setStreamingStrategy] = useState(processingSettings.streamingStrategy);
   const [xAxisColumn, setXAxisColumn] = useState('');
   const [selectedYAxisColumns, setSelectedYAxisColumns] = useState([]);
   const [categoryColumn, setCategoryColumn] = useState('');
@@ -714,13 +726,16 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
     selectedYAxisColumns,
   });
   const canRunVisualization = !validationMessage && !isStreaming;
-  const totalPointCount = job.points.length;
+  const orderedPoints = useMemo(() => normalizeChartPoints(job.points), [job.points]);
+  const totalPointCount = orderedPoints.length;
   const visiblePoints = useMemo(
-    () => job.points.slice(0, Math.min(Math.max(visiblePointCount, 0), totalPointCount)),
-    [job.points, totalPointCount, visiblePointCount],
+    () => orderedPoints.slice(0, Math.min(Math.max(visiblePointCount, 0), totalPointCount)),
+    [orderedPoints, totalPointCount, visiblePointCount],
   );
   const renderedChartType = renderedVisualization?.chartType ?? defaultProcessingSettings.chartType;
   const renderedYAxisColumns = renderedVisualization?.yAxisColumns ?? ['Value'];
+  const renderedChartRedrawIntervalSeconds = renderedVisualization?.chartRedrawIntervalSeconds
+    ?? defaultProcessingSettings.chartRedrawIntervalSeconds;
 
   useEffect(() => {
     if (isStreaming) {
@@ -732,6 +747,8 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
     setNormalizationMode(processingSettings.normalizationMode);
     setAggregationMethod(processingSettings.aggregationMethod);
     setBinSize(processingSettings.binSize);
+    setChartRedrawIntervalSeconds(processingSettings.chartRedrawIntervalSeconds);
+    setStreamingStrategy(processingSettings.streamingStrategy);
   }, [processingSettings]);
 
   useEffect(() => {
@@ -787,6 +804,7 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
     setRenderedVisualization({
       chartType,
       yAxisColumns: selectedYAxisColumns.length > 0 ? [...selectedYAxisColumns] : ['Value'],
+      chartRedrawIntervalSeconds: Number(chartRedrawIntervalSeconds) || defaultProcessingSettings.chartRedrawIntervalSeconds,
     });
     setJob(createRunningJobState(selectedDataset.recordCount));
 
@@ -808,6 +826,7 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
             yAxisColumns: selectedYAxisColumns,
             categoryColumn: categoryColumn || null,
             chartType,
+            streamingStrategy,
             filters: [],
           },
         }),
@@ -888,17 +907,7 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
   return (
     <section className="analytics-grid">
       <aside className="toolbar-panel bg-white border-end">
-        <div className="p-4">
-          <h2 className="h6 mb-3">View Mode</h2>
-          <div className="btn-group w-100 mb-4" role="group" aria-label="View mode">
-            <button type="button" className={`btn btn-sm ${viewMode === 'aggregated' ? 'btn-dark' : 'btn-outline-secondary'}`} onClick={() => setViewMode('aggregated')}>
-              Aggregated
-            </button>
-            <button type="button" className={`btn btn-sm ${viewMode === 'detailed' ? 'btn-dark' : 'btn-outline-secondary'}`} onClick={() => setViewMode('detailed')}>
-              Detailed
-            </button>
-          </div>
-
+        <div className="toolbar-panel-inner p-4">
           <label className="form-label fw-semibold" htmlFor="chartType">Chart Type</label>
           <select
             id="chartType"
@@ -906,9 +915,9 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
             value={chartType}
             onChange={(event) => setChartType(event.target.value)}
           >
-            <option value="line">Line Chart</option>
-            <option value="bar">Bar Chart</option>
             <option value="scatter">Scatter Plot</option>
+            <option value="bar">Bar Chart</option>
+            <option value="line">Line Chart</option>
           </select>
 
           <h2 className="h6 mb-3">Data Mapping</h2>
@@ -1019,9 +1028,34 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
           />
           <div className="form-text mb-4">Use 1 to keep every record; larger values reduce dense datasets.</div>
 
+          <label className="form-label fw-semibold" htmlFor="chartRedrawIntervalSeconds">Chart Redraw Interval</label>
+          <input
+            id="chartRedrawIntervalSeconds"
+            className="form-control form-control-sm"
+            type="number"
+            min="0.25"
+            step="0.25"
+            value={chartRedrawIntervalSeconds}
+            onChange={(event) => setChartRedrawIntervalSeconds(event.target.value)}
+            disabled={isStreaming}
+          />
+          <div className="form-text mb-4">Redraw the chart at most once per this many seconds while streaming.</div>
+
+          <label className="form-label fw-semibold" htmlFor="streamingStrategy">Streaming Strategy</label>
+          <select
+            id="streamingStrategy"
+            className="form-select form-select-sm mb-4"
+            value={streamingStrategy}
+            onChange={(event) => setStreamingStrategy(event.target.value)}
+            disabled={isStreaming}
+          >
+            <option value="OverviewFirst">Overview first, then details</option>
+            <option value="Chronological">Chronological order</option>
+          </select>
+
           <hr />
 
-          <div className="d-grid gap-2">
+          <div className="toolbar-actions d-grid gap-2">
             {validationMessage && (
               <div className="alert alert-warning py-2 small mb-1" role="alert">
                 {validationMessage}
@@ -1038,11 +1072,11 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
             </button>
             <button
               type="button"
-              className="btn btn-outline-secondary btn-sm"
+              className={isStreaming ? 'btn btn-outline-danger btn-sm' : 'btn btn-outline-secondary btn-sm'}
               onClick={cancelVisualization}
               disabled={!isStreaming && job.status !== 'Running' && job.status !== 'Queued'}
             >
-              Cancel Job
+              {isStreaming ? 'Stop Visualization' : 'Cancel Job'}
             </button>
           </div>
         </div>
@@ -1103,7 +1137,7 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
               </div>
             </div>
             <div className="d-flex flex-wrap justify-content-between gap-2 small text-secondary mt-2">
-              <span>{job.points.length.toLocaleString()} points streamed</span>
+              <span>{totalPointCount.toLocaleString()} points streamed</span>
               <span>{getJobStatusHint(job.status)}</span>
             </div>
           </div>
@@ -1112,14 +1146,16 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
         <div className="card border-0 shadow-sm mb-4">
           <div className="card-body">
             <div className="chart-shell">
-              {job.points.length > 0 && (
+              {totalPointCount > 0 && (
                 <DatasetChart
                   chartType={renderedChartType}
                   points={visiblePoints}
                   yAxisColumns={renderedYAxisColumns}
+                  isStreaming={isStreaming}
+                  redrawIntervalSeconds={renderedChartRedrawIntervalSeconds}
                 />
               )}
-              {job.points.length === 0 && (
+              {totalPointCount === 0 && (
                 <div className="chart-empty-state">
                   <i className="bi bi-graph-up" aria-hidden="true" />
                   <h3 className="h6 mb-1">No streamed points yet</h3>
@@ -1194,11 +1230,13 @@ function EmptyState({ icon, title, description }) {
   );
 }
 
-function DatasetChart({ chartType, points, yAxisColumns }) {
+function DatasetChart({ chartType, points, yAxisColumns, isStreaming, redrawIntervalSeconds }) {
   const chartRef = useRef(null);
+  const renderedPoints = useThrottledChartPoints(points, isStreaming, redrawIntervalSeconds);
+  const xAxisKind = useMemo(() => inferXAxisKind(renderedPoints), [renderedPoints]);
   const series = useMemo(
-    () => buildChartSeries(points, yAxisColumns, chartType),
-    [chartType, points, yAxisColumns],
+    () => buildChartSeries(renderedPoints, yAxisColumns, chartType, xAxisKind),
+    [chartType, renderedPoints, yAxisColumns, xAxisKind],
   );
 
   useEffect(() => {
@@ -1216,6 +1254,9 @@ function DatasetChart({ chartType, points, yAxisColumns }) {
 
       chart = initChart(chartRef.current);
       chart.setOption({
+        animationDuration: 180,
+        animationDurationUpdate: 180,
+        animationEasingUpdate: 'linear',
         tooltip: {
           trigger: 'axis',
           valueFormatter: formatChartNumber,
@@ -1235,9 +1276,12 @@ function DatasetChart({ chartType, points, yAxisColumns }) {
         },
         grid: { left: 48, right: 24, top: 24, bottom: 48 },
         xAxis: {
-          type: 'category',
+          type: xAxisKind,
           boundaryGap: chartType === 'bar',
-          data: points.map((point) => formatChartAxisValue(point.x)),
+          ...(xAxisKind === 'category' ? { data: renderedPoints.map((point) => formatChartAxisValue(point.x)) } : {}),
+          axisLabel: {
+            formatter: formatChartAxisValue,
+          },
         },
         yAxis: {
           type: 'value',
@@ -1258,7 +1302,7 @@ function DatasetChart({ chartType, points, yAxisColumns }) {
       window.removeEventListener('resize', handleResize);
       chart?.dispose();
     };
-  }, [chartType, points, series]);
+  }, [chartType, renderedPoints, series, xAxisKind]);
 
   return <div ref={chartRef} className="chart-canvas" role="img" aria-label="Dataset line chart" />;
 }
@@ -1405,10 +1449,36 @@ function SettingsPage({ settings, onSave }) {
                   value={draft.chartType}
                   onChange={(event) => updateDraft('chartType', event.target.value)}
                 >
-                  <option value="line">Line Chart</option>
-                  <option value="bar">Bar Chart</option>
                   <option value="scatter">Scatter Plot</option>
+                  <option value="bar">Bar Chart</option>
+                  <option value="line">Line Chart</option>
                 </select>
+              </div>
+              <div className="col-md-6">
+                <label className="form-label fw-semibold" htmlFor="settingsChartRedrawIntervalSeconds">Chart Redraw Interval</label>
+                <input
+                  id="settingsChartRedrawIntervalSeconds"
+                  className="form-control"
+                  type="number"
+                  min="0.25"
+                  step="0.25"
+                  value={draft.chartRedrawIntervalSeconds}
+                  onChange={(event) => updateDraft('chartRedrawIntervalSeconds', Number(event.target.value))}
+                />
+                <div className="form-text">Maximum chart redraw frequency during streaming, in seconds.</div>
+              </div>
+              <div className="col-md-6">
+                <label className="form-label fw-semibold" htmlFor="settingsStreamingStrategy">Streaming Strategy</label>
+                <select
+                  id="settingsStreamingStrategy"
+                  className="form-select"
+                  value={draft.streamingStrategy}
+                  onChange={(event) => updateDraft('streamingStrategy', event.target.value)}
+                >
+                  <option value="OverviewFirst">Overview first, then details</option>
+                  <option value="Chronological">Chronological order</option>
+                </select>
+                <div className="form-text">Overview-first streams the chart outline before filling intermediate points.</div>
               </div>
             </div>
           </div>
@@ -1484,6 +1554,11 @@ function formatChartAxisValue(value) {
   }
 
   const text = String(value);
+  const number = Number(text);
+  if (Number.isFinite(number)) {
+    return formatChartNumber(number);
+  }
+
   const date = parseChartDate(text);
   if (!date) {
     return text;
@@ -1521,7 +1596,73 @@ function formatChartNumber(value) {
   }).format(number);
 }
 
+function useThrottledChartPoints(points, isStreaming, redrawIntervalSeconds) {
+  const [renderedPoints, setRenderedPoints] = useState(points);
+  const lastRenderAtRef = useRef(0);
+  const timeoutRef = useRef(null);
+  const redrawIntervalMilliseconds = Math.max(
+    250,
+    (Number(redrawIntervalSeconds) || defaultProcessingSettings.chartRedrawIntervalSeconds) * 1000,
+  );
+
+  useEffect(() => {
+    if (timeoutRef.current) {
+      window.clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+
+    if (!isStreaming) {
+      lastRenderAtRef.current = Date.now();
+      setRenderedPoints(points);
+      return undefined;
+    }
+
+    const now = Date.now();
+    const elapsed = now - lastRenderAtRef.current;
+    if (lastRenderAtRef.current === 0 || elapsed >= redrawIntervalMilliseconds) {
+      lastRenderAtRef.current = now;
+      setRenderedPoints(points);
+      return undefined;
+    }
+
+    timeoutRef.current = window.setTimeout(() => {
+      lastRenderAtRef.current = Date.now();
+      setRenderedPoints(points);
+      timeoutRef.current = null;
+    }, redrawIntervalMilliseconds - elapsed);
+
+    return () => {
+      if (timeoutRef.current) {
+        window.clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
+      }
+    };
+  }, [isStreaming, points, redrawIntervalMilliseconds]);
+
+  return renderedPoints;
+}
+
+function inferXAxisKind(points) {
+  const values = points
+    .map((point) => point.x)
+    .filter((value) => value !== null && value !== undefined && value !== '');
+
+  if (values.length === 0) {
+    return 'category';
+  }
+
+  return values.every((value) => Number.isFinite(Number(value))) ? 'value' : 'category';
+}
+
 function parseChartDate(value) {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+
+  if (typeof value !== 'string') {
+    return null;
+  }
+
   const dayFirstMatch = value.match(/^(\d{2})\/(\d{2})\/(\d{4})(?:\s|$)/);
   if (dayFirstMatch) {
     const [, day, month, year] = dayFirstMatch;
@@ -1535,6 +1676,60 @@ function parseChartDate(value) {
   }
 
   return null;
+}
+
+function normalizeChartPoints(points) {
+  const uniquePoints = new Map();
+
+  points.forEach((point, index) => {
+    uniquePoints.set(getChartPointIdentity(point), { point, index });
+  });
+
+  return [...uniquePoints.values()]
+    .sort((left, right) => compareChartPoints(left, right))
+    .map((entry) => entry.point);
+}
+
+function getChartPointIdentity(point) {
+  const seriesValues = Object.entries(point.seriesValues ?? {})
+    .sort(([leftName], [rightName]) => leftName.localeCompare(rightName))
+    .map(([name, value]) => `${name}:${value ?? ''}`)
+    .join('|');
+
+  return `${point.x ?? ''}\u001f${point.y ?? ''}\u001f${seriesValues}`;
+}
+
+function compareChartPoints(left, right) {
+  const leftSortValue = getSortableXAxisValue(left.point.x);
+  const rightSortValue = getSortableXAxisValue(right.point.x);
+
+  if (leftSortValue.Kind !== rightSortValue.Kind) {
+    return leftSortValue.Kind.localeCompare(rightSortValue.Kind);
+  }
+
+  if (leftSortValue.Value < rightSortValue.Value) {
+    return -1;
+  }
+
+  if (leftSortValue.Value > rightSortValue.Value) {
+    return 1;
+  }
+
+  return left.index - right.index;
+}
+
+function getSortableXAxisValue(value) {
+  const date = parseChartDate(value);
+  if (date) {
+    return { Kind: 'date', Value: date.getTime() };
+  }
+
+  const number = Number(value);
+  if (Number.isFinite(number) && value !== null && value !== '') {
+    return { Kind: 'number', Value: number };
+  }
+
+  return { Kind: 'text', Value: String(value ?? '') };
 }
 
 function createEmptyJobState() {
@@ -1599,7 +1794,7 @@ function toggleMetricColumn(current, columnName, isSelected) {
   return current.filter((column) => column !== columnName);
 }
 
-function buildChartSeries(points, fallbackColumns, chartType) {
+function buildChartSeries(points, fallbackColumns, chartType, xAxisKind = 'category') {
   const seriesNames = new Set();
   for (const point of points) {
     for (const name of Object.keys(point.seriesValues ?? {})) {
@@ -1626,7 +1821,15 @@ function buildChartSeries(points, fallbackColumns, chartType) {
       symbolSize: 6,
       itemStyle: { color },
       lineStyle: { color },
-      data: points.map((point) => point.seriesValues?.[seriesName] ?? point.y ?? null),
+      data: points.map((point) => {
+        const yValue = point.seriesValues?.[seriesName] ?? point.y ?? null;
+        if (xAxisKind !== 'value') {
+          return yValue;
+        }
+
+        const xValue = Number(point.x);
+        return Number.isFinite(xValue) ? [xValue, yValue] : [null, yValue];
+      }),
     };
   });
 }

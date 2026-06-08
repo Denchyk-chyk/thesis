@@ -54,6 +54,12 @@ public sealed class DatasetValidator : IDatasetValidator
         "scatter"
     };
 
+    private static readonly HashSet<string> StreamingStrategies = new(StringComparer.OrdinalIgnoreCase)
+    {
+        Contracts.Preprocessing.StreamingStrategies.OverviewFirst,
+        Contracts.Preprocessing.StreamingStrategies.Chronological
+    };
+
     public async Task ValidateUploadAsync(DatasetUploadRequest request, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.OwnerId))
@@ -149,6 +155,11 @@ public sealed class DatasetValidator : IDatasetValidator
         if (!ChartTypes.Contains(options.ChartType))
         {
             throw ApiException.Validation($"Chart type '{options.ChartType}' is not supported.");
+        }
+
+        if (!StreamingStrategies.Contains(options.StreamingStrategy))
+        {
+            throw ApiException.Validation($"Streaming strategy '{options.StreamingStrategy}' is not supported.");
         }
 
         if (options.BinSize <= 0)

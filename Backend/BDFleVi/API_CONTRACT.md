@@ -94,6 +94,10 @@ Failed
   "binSize": 100,
   "xAxisColumn": "day",
   "yAxisColumn": "value",
+  "yAxisColumns": ["value"],
+  "categoryColumn": null,
+  "chartType": "line",
+  "streamingStrategy": "OverviewFirst",
   "filters": [
     {
       "column": "category",
@@ -120,6 +124,21 @@ MinMax
 ZScore
 ```
 
+`chartType`:
+
+```text
+scatter
+bar
+line
+```
+
+`streamingStrategy`:
+
+```text
+OverviewFirst
+Chronological
+```
+
 Supported filter operators:
 
 ```text
@@ -144,6 +163,9 @@ Rules:
 - `binSize` must be greater than zero.
 - `xAxisColumn` and `yAxisColumn` must exist in the dataset schema.
 - `yAxisColumn` must be numeric.
+- `yAxisColumns`, when provided, must contain numeric dataset columns.
+- `chartType` defaults to `line` when omitted.
+- `streamingStrategy` defaults to `OverviewFirst` when omitted.
 - Numeric comparison operators require a numeric column and numeric value.
 - `contains` requires a text column.
 
@@ -426,6 +448,10 @@ Request:
     "binSize": 2,
     "xAxisColumn": "day",
     "yAxisColumn": "value",
+    "yAxisColumns": ["value"],
+    "categoryColumn": null,
+    "chartType": "line",
+    "streamingStrategy": "OverviewFirst",
     "filters": []
   }
 }
@@ -589,10 +615,12 @@ Example response:
 {"type":"created","jobId":"job-id","status":"Queued","stage":"Queued","progressPercent":0,"processedRecords":0,"totalRecords":4,"point":null,"metadata":null,"error":null}
 {"type":"progress","jobId":"job-id","status":"Running","stage":"Preparing","progressPercent":0,"processedRecords":0,"totalRecords":4,"point":null,"metadata":null,"error":null}
 {"type":"progress","jobId":"job-id","status":"Running","stage":"StreamingPoints","progressPercent":65,"processedRecords":0,"totalRecords":4,"point":null,"metadata":null,"error":null}
-{"type":"point","jobId":"job-id","status":"Running","stage":"StreamingPoints","progressPercent":82,"processedRecords":2,"totalRecords":4,"point":{"x":"1","y":15},"metadata":null,"error":null}
+{"type":"point","jobId":"job-id","status":"Running","stage":"StreamingPoints","progressPercent":99,"processedRecords":4,"totalRecords":4,"point":{"x":"1","y":15},"metadata":null,"error":null}
 {"type":"point","jobId":"job-id","status":"Running","stage":"StreamingPoints","progressPercent":99,"processedRecords":4,"totalRecords":4,"point":{"x":"3","y":40},"metadata":null,"error":null}
 {"type":"completed","jobId":"job-id","status":"Completed","stage":"Completed","progressPercent":100,"processedRecords":4,"totalRecords":4,"point":null,"metadata":{"sourceRecordCount":4,"renderedPointCount":2,"binSize":2,"generatedAt":"2026-06-04T10:00:01+00:00"},"error":null}
 ```
+
+When `streamingStrategy` is `OverviewFirst`, `point` events are emitted in multi-resolution order: first the outer shape, then intermediate points. Clients should de-duplicate exact repeated points and sort rendered chart points by X-axis before drawing line or scatter charts. Use `Chronological` when the client requires legacy left-to-right point delivery.
 
 Canceled job example:
 

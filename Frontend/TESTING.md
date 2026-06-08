@@ -8,10 +8,12 @@
 
 ## Manual Smoke Checklist
 
+See `../MANUAL_TEST_REPORT.md` for the full MVP manual verification report and passed test sets.
+
 1. Start MongoDB, the ASP.NET backend, and the Vite frontend.
 2. Register a new user, sign out, and sign back in.
 3. Upload a small CSV and confirm it appears in the datasets table.
-4. Run a visualization with `Drop Records` and `None` normalization.
+4. Run a visualization with `Drop records with missing values` and `None` normalization.
 5. Run another visualization against the same dataset with a different preprocessing setup.
 6. Upload a larger CSV, start a visualization, and confirm points appear before the job completes.
 7. Cancel a running visualization and confirm the UI leaves a clear canceled state.

@@ -55,7 +55,27 @@ body {
 }
 
 .toolbar-panel {
+  position: sticky;
+  top: 0;
+  height: 100vh;
   min-height: 100vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.toolbar-panel-inner {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.toolbar-actions {
+  position: sticky;
+  bottom: 0;
+  margin: 0 -1.5rem -1.5rem;
+  padding: 1rem 1.5rem 1.5rem;
+  background: #fff;
+  border-top: 1px solid #dee2e6;
 }
 
 .chart-canvas {
@@ -151,6 +171,20 @@ body {
   }
 
   .toolbar-panel {
+    position: static;
+    height: auto;
     min-height: auto;
+    overflow: visible;
+  }
+
+  .toolbar-panel-inner {
+    min-height: auto;
+  }
+
+  .toolbar-actions {
+    position: static;
+    margin: 0;
+    padding: 0;
+    border-top: 0;
   }
 }

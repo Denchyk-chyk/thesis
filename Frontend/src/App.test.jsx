@@ -281,11 +281,17 @@ describe('BDFleVi app', () => {
     await user.selectOptions(screen.getByLabelText('Normalization'), 'MinMax');
     await user.selectOptions(screen.getByLabelText('Aggregation Method'), 'Sum');
     await user.selectOptions(screen.getByLabelText('Chart Type'), 'bar');
+    fireEvent.change(screen.getByLabelText('Chart Redraw Interval'), {
+      target: { value: '1.5' },
+    });
+    await user.selectOptions(screen.getByLabelText('Streaming Strategy'), 'Chronological');
     await user.click(screen.getByRole('button', { name: 'Apply Configuration Changes' }));
 
     expect(await screen.findByText('Default processing settings were saved.')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Analytics' }));
+    expect(screen.getByLabelText('Chart Redraw Interval')).toHaveValue(1.5);
+    expect(screen.getByLabelText('Streaming Strategy')).toHaveValue('Chronological');
     await user.click(screen.getByRole('button', { name: 'Run Visualization' }));
 
     await waitFor(() => {
@@ -296,6 +302,7 @@ describe('BDFleVi app', () => {
         binSize: 25,
         xAxisColumn: 'day',
         yAxisColumn: 'value',
+        streamingStrategy: 'Chronological',
       });
     });
   });
@@ -456,6 +463,8 @@ describe('BDFleVi app', () => {
 
     const chartOptions = chartMock.setOption.mock.calls.at(-1)[0];
     expect(chartOptions.xAxis.data).toEqual(['Jun 1', 'Jun 2']);
+    expect(chartOptions.animationDurationUpdate).toBe(180);
+    expect(chartOptions.animationEasingUpdate).toBe('linear');
     expect(chartOptions.legend).toMatchObject({
       type: 'scroll',
       bottom: 0,
@@ -487,6 +496,102 @@ describe('BDFleVi app', () => {
       expect(updatedChartOptions.xAxis.data).toEqual(['Jun 1']);
       expect(screen.getByText('Showing 1 of 2 chart points')).toBeInTheDocument();
     });
+  });
+
+  it('sorts and de-duplicates overview-first streamed points before rendering the chart', async () => {
+    const dataset = {
+      ...sampleDataset,
+      columns: [
+        { name: 'day', type: 'String' },
+        { name: 'revenue', type: 'Number' },
+      ],
+    };
+    global.fetch = createFetchMock([
+      route('GET', '/datasets', () => jsonResponse([dataset])),
+      route('POST', '/visualizations', () => jsonResponse({
+        jobId: 'job-overview-first',
+        status: 'Queued',
+        streamUrl: '/api/v1/visualizations/job-overview-first/stream',
+      }, 202)),
+      route('GET', '/visualizations/job-overview-first/stream', () => ndjsonResponse([
+        {
+          jobId: 'job-overview-first',
+          status: 'Running',
+          stage: 'StreamingPoints',
+          progressPercent: 75,
+          processedRecords: 3,
+          totalRecords: 3,
+          point: {
+            x: '2026-06-03',
+            y: 30,
+            seriesValues: { revenue: 30 },
+          },
+        },
+        {
+          jobId: 'job-overview-first',
+          status: 'Running',
+          stage: 'StreamingPoints',
+          progressPercent: 80,
+          processedRecords: 3,
+          totalRecords: 3,
+          point: {
+            x: '2026-06-01',
+            y: 10,
+            seriesValues: { revenue: 10 },
+          },
+        },
+        {
+          jobId: 'job-overview-first',
+          status: 'Running',
+          stage: 'StreamingPoints',
+          progressPercent: 85,
+          processedRecords: 3,
+          totalRecords: 3,
+          point: {
+            x: '2026-06-03',
+            y: 30,
+            seriesValues: { revenue: 30 },
+          },
+        },
+        {
+          jobId: 'job-overview-first',
+          status: 'Running',
+          stage: 'StreamingPoints',
+          progressPercent: 90,
+          processedRecords: 3,
+          totalRecords: 3,
+          point: {
+            x: '2026-06-02',
+            y: 20,
+            seriesValues: { revenue: 20 },
+          },
+        },
+        {
+          jobId: 'job-overview-first',
+          status: 'Completed',
+          stage: 'Completed',
+          progressPercent: 100,
+          processedRecords: 3,
+          totalRecords: 3,
+        },
+      ])),
+    ]);
+    sessionStorage.setItem('bdflevi.auth', JSON.stringify(authPayload));
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText('sales.csv');
+    await user.click(screen.getByRole('button', { name: 'Analyze' }));
+    await user.click(screen.getByRole('button', { name: 'Run Visualization' }));
+
+    await waitFor(() => {
+      expect(chartMock.setOption.mock.calls.at(-1)[0].xAxis.data).toEqual(['Jun 1', 'Jun 2', 'Jun 3']);
+    });
+
+    const chartOptions = chartMock.setOption.mock.calls.at(-1)[0];
+    expect(chartOptions.series[0].data).toEqual([10, 20, 30]);
+    expect(screen.getByText('Showing 3 of 3 chart points')).toBeInTheDocument();
   });
 
   it('uses metric color families for grouped chart series', async () => {
@@ -568,6 +673,68 @@ describe('BDFleVi app', () => {
       '#00b894',
       '#20c997',
     ]);
+  });
+
+  it('renders numeric x-axis values on a value axis with compact labels', async () => {
+    const dataset = {
+      ...sampleDataset,
+      columns: [
+        { name: 'revenue', type: 'Number' },
+        { name: 'cost', type: 'Number' },
+      ],
+    };
+    global.fetch = createFetchMock([
+      route('GET', '/datasets', () => jsonResponse([dataset])),
+      route('POST', '/visualizations', () => jsonResponse({
+        jobId: 'job-numeric-x-axis',
+        status: 'Queued',
+        streamUrl: '/api/v1/visualizations/job-numeric-x-axis/stream',
+      }, 202)),
+      route('GET', '/visualizations/job-numeric-x-axis/stream', () => ndjsonResponse([
+        {
+          jobId: 'job-numeric-x-axis',
+          status: 'Running',
+          stage: 'StreamingPoints',
+          progressPercent: 75,
+          processedRecords: 2,
+          totalRecords: 2,
+          point: {
+            x: '0.40613986273418656',
+            y: 10.12345,
+            seriesValues: {
+              cost: 10.12345,
+            },
+          },
+        },
+        {
+          jobId: 'job-numeric-x-axis',
+          status: 'Completed',
+          stage: 'Completed',
+          progressPercent: 100,
+          processedRecords: 2,
+          totalRecords: 2,
+        },
+      ])),
+    ]);
+    sessionStorage.setItem('bdflevi.auth', JSON.stringify(authPayload));
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText('sales.csv');
+    await user.click(screen.getByRole('button', { name: 'Analyze' }));
+    await user.click(screen.getByLabelText('cost'));
+    await user.click(screen.getByLabelText('revenue'));
+    await user.click(screen.getByRole('button', { name: 'Run Visualization' }));
+
+    await waitFor(() => {
+      expect(chartMock.setOption.mock.calls.at(-1)[0].xAxis.type).toBe('value');
+    });
+
+    const chartOptions = chartMock.setOption.mock.calls.at(-1)[0];
+    expect(chartOptions.xAxis.data).toBeUndefined();
+    expect(chartOptions.xAxis.axisLabel.formatter('0.40613986273418656')).toBe('0.41');
+    expect(chartOptions.series[0].data).toEqual([[0.40613986273418656, 10.12345]]);
   });
 });
 

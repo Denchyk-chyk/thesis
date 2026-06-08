@@ -207,6 +207,106 @@ public sealed class VisualizationStreamProcessorTests
         Assert.Equal(expected, point.SeriesValues["value"]);
     }
 
+    [Fact]
+    public async Task StreamAsync_PreservesRawXAxisValueWhenMetricIsNormalized()
+    {
+        var processor = new VisualizationStreamProcessor();
+        var records = new[]
+        {
+            Record(1, 10),
+            Record(2, 20)
+        };
+        var options = new PreprocessingOptionsDto(
+            NullHandlingMode.Drop,
+            NormalizationMode.MinMax,
+            BinSize: 1,
+            XAxisColumn: "value",
+            YAxisColumn: "value",
+            Filters: []);
+
+        var events = await ReadAllAsync(processor.StreamAsync(
+            "job-1",
+            "dataset-1",
+            records.Length,
+            token => Stream(records, token),
+            options,
+            CancellationToken.None));
+
+        var points = events
+            .Where(streamEvent => streamEvent.Type == VisualizationStreamEventTypes.Point)
+            .Select(streamEvent => streamEvent.Point!)
+            .ToArray();
+
+        Assert.Equal(["10", "20"], points.Select(point => point.X).ToArray());
+        Assert.Equal(0d, points[0].SeriesValues["value"]);
+        Assert.Equal(1d, points[1].SeriesValues["value"]);
+    }
+
+    [Fact]
+    public async Task StreamAsync_StreamsOverviewFirstByDefault()
+    {
+        var processor = new VisualizationStreamProcessor();
+        var records = Enumerable.Range(1, 11)
+            .Select(value => Record(value, value))
+            .ToArray();
+        var options = new PreprocessingOptionsDto(
+            NullHandlingMode.Drop,
+            NormalizationMode.None,
+            BinSize: 1,
+            XAxisColumn: "day",
+            YAxisColumn: "value",
+            Filters: []);
+
+        var events = await ReadAllAsync(processor.StreamAsync(
+            "job-1",
+            "dataset-1",
+            records.Length,
+            token => Stream(records, token),
+            options,
+            CancellationToken.None));
+
+        var xValues = events
+            .Where(streamEvent => streamEvent.Type == VisualizationStreamEventTypes.Point)
+            .Select(streamEvent => streamEvent.Point!.X)
+            .ToArray();
+
+        Assert.Equal(["1", "11", "6", "3", "8", "2", "4", "7", "9", "5", "10"], xValues);
+    }
+
+    [Fact]
+    public async Task StreamAsync_CanStreamPointsChronologically()
+    {
+        var processor = new VisualizationStreamProcessor();
+        var records = Enumerable.Range(1, 5)
+            .Select(value => Record(value, value))
+            .ToArray();
+        var options = new PreprocessingOptionsDto(
+            NullHandlingMode.Drop,
+            NormalizationMode.None,
+            BinSize: 1,
+            XAxisColumn: "day",
+            YAxisColumn: "value",
+            Filters: [])
+        {
+            StreamingStrategy = StreamingStrategies.Chronological
+        };
+
+        var events = await ReadAllAsync(processor.StreamAsync(
+            "job-1",
+            "dataset-1",
+            records.Length,
+            token => Stream(records, token),
+            options,
+            CancellationToken.None));
+
+        var xValues = events
+            .Where(streamEvent => streamEvent.Type == VisualizationStreamEventTypes.Point)
+            .Select(streamEvent => streamEvent.Point!.X)
+            .ToArray();
+
+        Assert.Equal(["1", "2", "3", "4", "5"], xValues);
+    }
+
     private static async Task<IReadOnlyCollection<VisualizationStreamEventDto>> ReadAllAsync(
         IAsyncEnumerable<VisualizationStreamEventDto> events)
     {

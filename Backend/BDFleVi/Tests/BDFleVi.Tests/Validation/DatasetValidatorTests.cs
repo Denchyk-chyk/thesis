@@ -246,6 +246,20 @@ public sealed class DatasetValidatorTests
         AssertValidation(exception, "Chart type 'pie' is not supported.");
     }
 
+    [Fact]
+    public async Task ValidatePreprocessingAsync_RejectsUnsupportedStreamingStrategy()
+    {
+        var options = ValidOptions() with
+        {
+            StreamingStrategy = "RandomWalk"
+        };
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() =>
+            validator.ValidatePreprocessingAsync(options, Columns(), CancellationToken.None));
+
+        AssertValidation(exception, "Streaming strategy 'RandomWalk' is not supported.");
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]
