@@ -301,16 +301,17 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
             }
 
             var progressPercent = pass.EstimatePercent(scannedRecords, sourceRecordCount);
+            var progress = pass.TryProgress(jobId, scannedRecords, sourceRecordCount);
+            if (progress is not null)
+            {
+                yield return progress;
+            }
+
             if (point is not null)
             {
                 if (emitOverviewFirst)
                 {
                     bufferedPoints!.Add(point);
-                    var progress = pass.TryProgress(jobId, scannedRecords, sourceRecordCount);
-                    if (progress is not null)
-                    {
-                        yield return progress;
-                    }
 
                     if (progress is not null || bufferedPoints.Count <= 2)
                     {
@@ -322,16 +323,7 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
                 }
                 else
                 {
-                    pass.MarkReported(progressPercent);
                     yield return Point(jobId, progressPercent, scannedRecords, sourceRecordCount, point);
-                }
-            }
-            else
-            {
-                var progress = pass.TryProgress(jobId, scannedRecords, sourceRecordCount);
-                if (progress is not null)
-                {
-                    yield return progress;
                 }
             }
         }
@@ -340,14 +332,15 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
         if (finalPoint is not null)
         {
             var progressPercent = pass.EstimatePercent(scannedRecords, sourceRecordCount);
+            var progress = pass.TryProgress(jobId, scannedRecords, sourceRecordCount);
+            if (progress is not null)
+            {
+                yield return progress;
+            }
+
             if (emitOverviewFirst)
             {
                 bufferedPoints!.Add(finalPoint);
-                var progress = pass.TryProgress(jobId, scannedRecords, sourceRecordCount);
-                if (progress is not null)
-                {
-                    yield return progress;
-                }
 
                 foreach (var overviewPoint in TakeNewOverviewPoints(bufferedPoints, emittedOverviewPointKeys!))
                 {
@@ -356,7 +349,6 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
             }
             else
             {
-                pass.MarkReported(progressPercent);
                 yield return Point(jobId, progressPercent, scannedRecords, sourceRecordCount, finalPoint);
             }
         }
@@ -773,10 +765,6 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
             return Progress(jobId, Stage, EndPercent, processedRecords, totalRecords);
         }
 
-        public void MarkReported(int percent)
-        {
-            lastReportedPercent = Math.Max(lastReportedPercent, percent);
-        }
     }
 
     private sealed class BinnedPointAggregator

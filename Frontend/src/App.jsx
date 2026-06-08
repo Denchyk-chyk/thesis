@@ -701,6 +701,7 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
   const [categoryColumn, setCategoryColumn] = useState('');
   const [job, setJob] = useState(createEmptyJobState());
   const [isStreaming, setIsStreaming] = useState(false);
+  const [displayProgressPercent, setDisplayProgressPercent] = useState(0);
   const [visiblePointRange, setVisiblePointRange] = useState({ start: 0, end: 0 });
   const [renderedVisualization, setRenderedVisualization] = useState(null);
   const streamAbortRef = useRef(null);
@@ -763,6 +764,7 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
       setSelectedYAxisColumns([]);
       setCategoryColumn('');
       setJob(createEmptyJobState());
+      setDisplayProgressPercent(0);
       setVisiblePointRange({ start: 0, end: 0 });
       setRenderedVisualization(null);
       return;
@@ -775,9 +777,33 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
     setSelectedYAxisColumns(nextYAxis ? [nextYAxis] : []);
     setCategoryColumn('');
     setJob(createEmptyJobState());
+    setDisplayProgressPercent(0);
     setVisiblePointRange({ start: 0, end: 0 });
     setRenderedVisualization(null);
   }, [selectedDataset?.id]);
+
+  useEffect(() => {
+    const targetProgress = Math.max(0, Math.min(100, Number(job.progressPercent) || 0));
+    if (displayProgressPercent >= targetProgress) {
+      if (displayProgressPercent > targetProgress && job.status === 'Idle') {
+        setDisplayProgressPercent(targetProgress);
+      }
+
+      return undefined;
+    }
+
+    const timeoutId = window.setTimeout(() => {
+      setDisplayProgressPercent((current) => {
+        if (current >= targetProgress) {
+          return targetProgress;
+        }
+
+        return Math.min(targetProgress, current + 1);
+      });
+    }, 35);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [displayProgressPercent, job.progressPercent, job.status]);
 
   useEffect(() => {
     setVisiblePointRange((current) => {
@@ -826,6 +852,7 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
     streamAbortRef.current = abortController;
     rangeTouchedRef.current = false;
     setIsStreaming(true);
+    setDisplayProgressPercent(0);
     setVisiblePointRange({ start: 0, end: 0 });
     setRenderedVisualization({
       chartType,
@@ -1150,16 +1177,16 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
               <div>
                 <h3 className="h6 mb-1">Visualization Job</h3>
                 <div className="small text-secondary">
-                  {job.stage} / {formatRecordProgress(job)}
+                  {formatJobStage(job.stage)}
                 </div>
               </div>
               <div className="small text-secondary text-end">
                 {job.jobId ? `Job ${job.jobId.slice(0, 8)}` : 'No active job'}
               </div>
             </div>
-            <div className="progress" role="progressbar" aria-label="Visualization progress" aria-valuenow={job.progressPercent} aria-valuemin="0" aria-valuemax="100">
-              <div className="progress-bar bg-dark" style={{ width: `${job.progressPercent}%` }}>
-                {job.progressPercent}%
+            <div className="progress" role="progressbar" aria-label="Visualization progress" aria-valuenow={displayProgressPercent} aria-valuemin="0" aria-valuemax="100">
+              <div className="progress-bar bg-dark" style={{ width: `${displayProgressPercent}%` }}>
+                {displayProgressPercent}%
               </div>
             </div>
             <div className="d-flex flex-wrap justify-content-between gap-2 small text-secondary mt-2">
@@ -1937,9 +1964,21 @@ function getMetricPalette(metric) {
   return ['#495057', '#6c757d', '#868e96', '#adb5bd', '#343a40', '#ced4da'];
 }
 
-function formatRecordProgress(job) {
-  const totalRecords = job.totalRecords?.toLocaleString?.() ?? 'unknown';
-  return `${job.processedRecords.toLocaleString()} / ${totalRecords} records`;
+function formatJobStage(stage) {
+  const labels = {
+    NotStarted: 'Ready to run',
+    Queued: 'Waiting for processing',
+    Preparing: 'Preparing dataset',
+    ComputingMeans: 'Computing missing value statistics',
+    ComputingNormalization: 'Computing normalization statistics',
+    StreamingPoints: 'Streaming visualization data',
+    Completed: 'Visualization completed',
+    Failed: 'Visualization failed',
+    Canceled: 'Visualization canceled',
+    Interrupted: 'Visualization interrupted',
+  };
+
+  return labels[stage] ?? stage ?? 'Preparing visualization';
 }
 
 function getJobStatusHint(status) {

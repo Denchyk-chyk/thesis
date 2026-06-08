@@ -22,10 +22,14 @@ public sealed class VisualizationsController : ControllerBase
     };
 
     private readonly IVisualizationJobService visualizationJobService;
+    private readonly ILogger<VisualizationsController> logger;
 
-    public VisualizationsController(IVisualizationJobService visualizationJobService)
+    public VisualizationsController(
+        IVisualizationJobService visualizationJobService,
+        ILogger<VisualizationsController> logger)
     {
         this.visualizationJobService = visualizationJobService;
+        this.logger = logger;
     }
 
     [HttpPost]
@@ -75,6 +79,16 @@ public sealed class VisualizationsController : ControllerBase
                 await JsonSerializer.SerializeAsync(Response.Body, streamEvent, StreamJsonOptions, cancellationToken);
                 await Response.WriteAsync("\n", cancellationToken);
                 await Response.Body.FlushAsync(cancellationToken);
+                logger.LogInformation(
+                    "Visualization stream sent: jobId={JobId}, type={EventType}, status={Status}, stage={Stage}, progress={ProgressPercent}%, records={ProcessedRecords}/{TotalRecords}, hasPoint={HasPoint}",
+                    streamEvent.JobId,
+                    streamEvent.Type,
+                    streamEvent.Status,
+                    streamEvent.Stage,
+                    streamEvent.ProgressPercent,
+                    streamEvent.ProcessedRecords,
+                    streamEvent.TotalRecords,
+                    streamEvent.Point is not null);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
