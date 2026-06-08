@@ -1311,7 +1311,7 @@ function SettingsPage({ settings, onSave }) {
             <p className="text-secondary small">
               Control data reduction step size to prevent browser runtime crashes and optimize rendering.
             </p>
-            <label htmlFor="settingsBinSize" className="form-label fw-semibold">Data Reduction Step Size</label>
+            <label htmlFor="settingsBinSize" className="form-label fw-semibold">Records per Aggregation Bin</label>
             <select
               id="settingsBinSize"
               className="form-select"
@@ -1329,13 +1329,13 @@ function SettingsPage({ settings, onSave }) {
 
         <div className="card border-0 shadow-sm">
           <div className="card-body p-4">
-            <h3 className="h6">Data Veracity and Cleaning Parameters</h3>
+            <h3 className="h6">Missing Values</h3>
             <p className="text-secondary small">Define how the system handles missing or incomplete data during processing.</p>
 
             <div className="vstack gap-3">
               <NullHandlingOption
                 id="drop"
-                title="Ignore/Exclude records"
+                title="Drop records with missing values"
                 description="Remove all records containing null values from the dataset."
                 value="Drop"
                 checked={draft.nullHandlingMode === 'Drop'}
@@ -1343,7 +1343,7 @@ function SettingsPage({ settings, onSave }) {
               />
               <NullHandlingOption
                 id="mean"
-                title="Fill with mean values"
+                title="Fill numeric gaps with mean"
                 description="Replace null numeric values with the calculated column mean."
                 value="FillWithMean"
                 checked={draft.nullHandlingMode === 'FillWithMean'}
@@ -1351,7 +1351,7 @@ function SettingsPage({ settings, onSave }) {
               />
               <NullHandlingOption
                 id="interpolate"
-                title="Interpolate via surrounding markers"
+                title="Interpolate numeric gaps"
                 description="Calculate missing values using linear interpolation between numeric neighbors."
                 value="Interpolate"
                 checked={draft.nullHandlingMode === 'Interpolate'}

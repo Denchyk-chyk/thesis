@@ -276,8 +276,8 @@ describe('BDFleVi app', () => {
 
     await screen.findByText('sales.csv');
     await user.click(screen.getByRole('button', { name: 'Settings' }));
-    await user.selectOptions(screen.getByLabelText('Data Reduction Step Size'), '25');
-    await user.click(screen.getByText('Fill with mean values'));
+    await user.selectOptions(screen.getByLabelText('Records per Aggregation Bin'), '25');
+    await user.click(screen.getByText('Fill numeric gaps with mean'));
     await user.selectOptions(screen.getByLabelText('Normalization'), 'MinMax');
     await user.selectOptions(screen.getByLabelText('Aggregation Method'), 'Sum');
     await user.selectOptions(screen.getByLabelText('Chart Type'), 'bar');
@@ -451,7 +451,7 @@ describe('BDFleVi app', () => {
 
     await waitFor(() => {
       expect(initChart).toHaveBeenCalled();
-      expect(chartMock.setOption).toHaveBeenCalled();
+      expect(chartMock.setOption.mock.calls.at(-1)[0].xAxis.data).toEqual(['Jun 1', 'Jun 2']);
     });
 
     const chartOptions = chartMock.setOption.mock.calls.at(-1)[0];
@@ -547,7 +547,12 @@ describe('BDFleVi app', () => {
     await user.click(screen.getByRole('button', { name: 'Run Visualization' }));
 
     await waitFor(() => {
-      expect(chartMock.setOption).toHaveBeenCalled();
+      expect(chartMock.setOption.mock.calls.at(-1)[0].series.map((series) => series.name)).toEqual([
+        'North · revenue',
+        'South · revenue',
+        'North · cost',
+        'South · cost',
+      ]);
     });
 
     const chartOptions = chartMock.setOption.mock.calls.at(-1)[0];
