@@ -466,8 +466,17 @@ describe('BDFleVi app', () => {
     expect(chartOptions.tooltip.valueFormatter(20.9876)).toBe('20.99');
     expect(chartOptions.yAxis.axisLabel.formatter(40.4321)).toBe('40.43');
     expect(chartOptions.series.map((series) => series.name)).toEqual(['revenue', 'cost']);
+    expect(chartOptions.series[0].lineStyle.color).toBe('#0d6efd');
+    expect(chartOptions.series[1].lineStyle.color).toBe('#00b894');
     expect(chartOptions.series[0].data).toEqual([30, 40.4321]);
     expect(chartOptions.series[1].data).toEqual([10, 20.9876]);
+
+    const callsBeforeDraftChanges = chartMock.setOption.mock.calls.length;
+    await user.selectOptions(screen.getByLabelText('Chart Type'), 'bar');
+    await user.click(screen.getByLabelText('cost'));
+    await user.selectOptions(screen.getByLabelText('Aggregation Method'), 'Median');
+
+    expect(chartMock.setOption).toHaveBeenCalledTimes(callsBeforeDraftChanges);
 
     fireEvent.change(screen.getByLabelText('Visible streamed data range'), {
       target: { value: '1' },
@@ -478,6 +487,82 @@ describe('BDFleVi app', () => {
       expect(updatedChartOptions.xAxis.data).toEqual(['Jun 1']);
       expect(screen.getByText('Showing 1 of 2 chart points')).toBeInTheDocument();
     });
+  });
+
+  it('uses metric color families for grouped chart series', async () => {
+    const dataset = {
+      ...sampleDataset,
+      columns: [
+        { name: 'day', type: 'String' },
+        { name: 'revenue', type: 'Number' },
+        { name: 'cost', type: 'Number' },
+        { name: 'region', type: 'Text' },
+      ],
+    };
+    global.fetch = createFetchMock([
+      route('GET', '/datasets', () => jsonResponse([dataset])),
+      route('POST', '/visualizations', () => jsonResponse({
+        jobId: 'job-group-colors',
+        status: 'Queued',
+        streamUrl: '/api/v1/visualizations/job-group-colors/stream',
+      }, 202)),
+      route('GET', '/visualizations/job-group-colors/stream', () => ndjsonResponse([
+        {
+          jobId: 'job-group-colors',
+          status: 'Running',
+          stage: 'StreamingPoints',
+          progressPercent: 75,
+          processedRecords: 2,
+          totalRecords: 2,
+          point: {
+            x: '2026-06-01',
+            y: 30,
+            seriesValues: {
+              'North · revenue': 30,
+              'South · revenue': 32,
+              'North · cost': 10,
+              'South · cost': 12,
+            },
+          },
+        },
+        {
+          jobId: 'job-group-colors',
+          status: 'Completed',
+          stage: 'Completed',
+          progressPercent: 100,
+          processedRecords: 2,
+          totalRecords: 2,
+        },
+      ])),
+    ]);
+    sessionStorage.setItem('bdflevi.auth', JSON.stringify(authPayload));
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText('sales.csv');
+    await user.click(screen.getByRole('button', { name: 'Analyze' }));
+    await user.click(screen.getByLabelText('cost'));
+    await user.selectOptions(screen.getByLabelText('Split Series By'), 'region');
+    await user.click(screen.getByRole('button', { name: 'Run Visualization' }));
+
+    await waitFor(() => {
+      expect(chartMock.setOption).toHaveBeenCalled();
+    });
+
+    const chartOptions = chartMock.setOption.mock.calls.at(-1)[0];
+    expect(chartOptions.series.map((series) => series.name)).toEqual([
+      'North · revenue',
+      'South · revenue',
+      'North · cost',
+      'South · cost',
+    ]);
+    expect(chartOptions.series.map((series) => series.lineStyle.color)).toEqual([
+      '#0d6efd',
+      '#2f80ed',
+      '#00b894',
+      '#20c997',
+    ]);
   });
 });
 

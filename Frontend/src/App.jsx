@@ -690,6 +690,7 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
   const [job, setJob] = useState(createEmptyJobState());
   const [isStreaming, setIsStreaming] = useState(false);
   const [visiblePointCount, setVisiblePointCount] = useState(0);
+  const [renderedVisualization, setRenderedVisualization] = useState(null);
   const streamAbortRef = useRef(null);
 
   const columns = selectedDataset?.columns ?? [];
@@ -718,6 +719,8 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
     () => job.points.slice(0, Math.min(Math.max(visiblePointCount, 0), totalPointCount)),
     [job.points, totalPointCount, visiblePointCount],
   );
+  const renderedChartType = renderedVisualization?.chartType ?? defaultProcessingSettings.chartType;
+  const renderedYAxisColumns = renderedVisualization?.yAxisColumns ?? ['Value'];
 
   useEffect(() => {
     if (isStreaming) {
@@ -738,6 +741,7 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
       setCategoryColumn('');
       setJob(createEmptyJobState());
       setVisiblePointCount(0);
+      setRenderedVisualization(null);
       return;
     }
 
@@ -749,6 +753,7 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
     setCategoryColumn('');
     setJob(createEmptyJobState());
     setVisiblePointCount(0);
+    setRenderedVisualization(null);
   }, [selectedDataset?.id]);
 
   useEffect(() => {
@@ -779,6 +784,10 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
     streamAbortRef.current = abortController;
     setIsStreaming(true);
     setVisiblePointCount(0);
+    setRenderedVisualization({
+      chartType,
+      yAxisColumns: selectedYAxisColumns.length > 0 ? [...selectedYAxisColumns] : ['Value'],
+    });
     setJob(createRunningJobState(selectedDataset.recordCount));
 
     try {
@@ -1105,9 +1114,9 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
             <div className="chart-shell">
               {job.points.length > 0 && (
                 <DatasetChart
-                  chartType={chartType}
+                  chartType={renderedChartType}
                   points={visiblePoints}
-                  yAxisColumns={selectedYAxisColumns.length > 0 ? selectedYAxisColumns : ['Value']}
+                  yAxisColumns={renderedYAxisColumns}
                 />
               )}
               {job.points.length === 0 && (
@@ -1207,7 +1216,6 @@ function DatasetChart({ chartType, points, yAxisColumns }) {
 
       chart = initChart(chartRef.current);
       chart.setOption({
-        color: ['#0d6efd', '#00b894'],
         tooltip: {
           trigger: 'axis',
           valueFormatter: formatChartNumber,
@@ -1489,13 +1497,17 @@ function formatChartAxisValue(value) {
 
 function formatChartLegendLabel(name) {
   const text = String(name);
-  const parts = text.split(/\s+·\s+/);
+  const parts = splitSeriesName(text);
   if (parts.length !== 2) {
     return text;
   }
 
   const [category, metric] = parts;
   return `${metric} / ${category}`;
+}
+
+function splitSeriesName(name) {
+  return String(name).split(/\s+(?:·|Â·)\s+/);
 }
 
 function formatChartNumber(value) {
@@ -1601,13 +1613,70 @@ function buildChartSeries(points, fallbackColumns, chartType) {
     }
   }
 
-  return [...seriesNames].map((seriesName) => ({
-    name: seriesName,
-    type: chartType,
-    showSymbol: true,
-    symbolSize: 6,
-    data: points.map((point) => point.seriesValues?.[seriesName] ?? point.y ?? null),
-  }));
+  const names = [...seriesNames];
+  const metricBuckets = createMetricBuckets(names);
+
+  return names.map((seriesName) => {
+    const color = getSeriesColor(seriesName, metricBuckets);
+
+    return {
+      name: seriesName,
+      type: chartType,
+      showSymbol: true,
+      symbolSize: 6,
+      itemStyle: { color },
+      lineStyle: { color },
+      data: points.map((point) => point.seriesValues?.[seriesName] ?? point.y ?? null),
+    };
+  });
+}
+
+function createMetricBuckets(seriesNames) {
+  const buckets = new Map();
+  for (const seriesName of seriesNames) {
+    const metric = getMetricName(seriesName);
+    buckets.set(metric, [...(buckets.get(metric) ?? []), seriesName]);
+  }
+
+  return buckets;
+}
+
+function getMetricName(seriesName) {
+  const parts = splitSeriesName(seriesName);
+  if (parts.length === 2) {
+    return parts[1].toLowerCase();
+  }
+
+  return String(seriesName).toLowerCase();
+}
+
+function getSeriesColor(seriesName, metricBuckets) {
+  const metric = getMetricName(seriesName);
+  const palette = getMetricPalette(metric);
+  const bucket = metricBuckets.get(metric) ?? [seriesName];
+  const shadeIndex = Math.max(0, bucket.indexOf(seriesName));
+
+  return palette[shadeIndex % palette.length];
+}
+
+function getMetricPalette(metric) {
+  if (metric.includes('revenue')) {
+    return ['#0d6efd', '#2f80ed', '#5a9bff', '#86b7fe', '#0a58ca', '#6ea8fe'];
+  }
+
+  if (metric.includes('cost')) {
+    return ['#00b894', '#20c997', '#52d6b3', '#087f5b', '#38d9a9', '#63e6be'];
+  }
+
+  if (metric.includes('order')) {
+    return ['#7952b3', '#9775fa', '#b197fc', '#6741d9', '#845ef7', '#d0bfff'];
+  }
+
+  if (metric.includes('conversion')) {
+    return ['#fd7e14', '#ff922b', '#ffa94d', '#e8590c', '#ffc078', '#f76707'];
+  }
+
+  return ['#495057', '#6c757d', '#868e96', '#adb5bd', '#343a40', '#ced4da'];
 }
 
 function formatRecordProgress(job) {
