@@ -89,6 +89,51 @@ body {
   min-height: 360px;
 }
 
+.dual-range {
+  position: relative;
+  height: 2.25rem;
+}
+
+.dual-range::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 0.5rem;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: #e9ecef;
+}
+
+.dual-range .form-range {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  background: transparent;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.dual-range .form-range::-webkit-slider-runnable-track {
+  background: transparent;
+}
+
+.dual-range .form-range::-moz-range-track {
+  background: transparent;
+  border-color: transparent;
+}
+
+.dual-range .form-range::-webkit-slider-thumb {
+  pointer-events: auto;
+  position: relative;
+  z-index: 3;
+}
+
+.dual-range .form-range::-moz-range-thumb {
+  pointer-events: auto;
+}
+
 .chart-empty-state {
   position: absolute;
   inset: 0;

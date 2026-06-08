@@ -283,6 +283,7 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
             StreamingStrategies.OverviewFirst,
             StringComparison.OrdinalIgnoreCase);
         List<VisualizationPointDto>? bufferedPoints = emitOverviewFirst ? [] : null;
+        HashSet<string>? emittedOverviewPointKeys = emitOverviewFirst ? new HashSet<string>(StringComparer.Ordinal) : null;
         var aggregator = new BinnedPointAggregator(options);
         var interpolationState = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
 
@@ -309,6 +310,14 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
                     if (progress is not null)
                     {
                         yield return progress;
+                    }
+
+                    if (progress is not null || bufferedPoints.Count <= 2)
+                    {
+                        foreach (var overviewPoint in TakeNewOverviewPoints(bufferedPoints, emittedOverviewPointKeys!))
+                        {
+                            yield return Point(jobId, progressPercent, scannedRecords, sourceRecordCount, overviewPoint);
+                        }
                     }
                 }
                 else
@@ -339,6 +348,11 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
                 {
                     yield return progress;
                 }
+
+                foreach (var overviewPoint in TakeNewOverviewPoints(bufferedPoints, emittedOverviewPointKeys!))
+                {
+                    yield return Point(jobId, progressPercent, scannedRecords, sourceRecordCount, overviewPoint);
+                }
             }
             else
             {
@@ -349,7 +363,7 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
 
         if (emitOverviewFirst)
         {
-            foreach (var point in OrderOverviewFirst(bufferedPoints!))
+            foreach (var point in TakeNewOverviewPoints(bufferedPoints!, emittedOverviewPointKeys!))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 yield return Point(jobId, pass.EndPercent, scannedRecords, sourceRecordCount, point);
@@ -361,6 +375,30 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
         {
             yield return completedProgress;
         }
+    }
+
+    private static IEnumerable<VisualizationPointDto> TakeNewOverviewPoints(
+        IReadOnlyList<VisualizationPointDto> points,
+        HashSet<string> emittedPointKeys)
+    {
+        foreach (var point in OrderOverviewFirst(points))
+        {
+            if (emittedPointKeys.Add(GetPointKey(point)))
+            {
+                yield return point;
+            }
+        }
+    }
+
+    private static string GetPointKey(VisualizationPointDto point)
+    {
+        var seriesValues = string.Join(
+            "|",
+            point.SeriesValues
+                .OrderBy(series => series.Key, StringComparer.Ordinal)
+                .Select(series => $"{series.Key}:{series.Value}"));
+
+        return $"{point.X}\u001f{point.Y}\u001f{seriesValues}";
     }
 
     private static IEnumerable<VisualizationPointDto> OrderOverviewFirst(IReadOnlyList<VisualizationPointDto> points)

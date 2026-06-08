@@ -701,9 +701,10 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
   const [categoryColumn, setCategoryColumn] = useState('');
   const [job, setJob] = useState(createEmptyJobState());
   const [isStreaming, setIsStreaming] = useState(false);
-  const [visiblePointCount, setVisiblePointCount] = useState(0);
+  const [visiblePointRange, setVisiblePointRange] = useState({ start: 0, end: 0 });
   const [renderedVisualization, setRenderedVisualization] = useState(null);
   const streamAbortRef = useRef(null);
+  const rangeTouchedRef = useRef(false);
 
   const columns = selectedDataset?.columns ?? [];
   const numericColumns = useMemo(
@@ -726,11 +727,16 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
     selectedYAxisColumns,
   });
   const canRunVisualization = !validationMessage && !isStreaming;
-  const orderedPoints = useMemo(() => normalizeChartPoints(job.points), [job.points]);
+  const receivedPoints = useMemo(() => dedupeChartPoints(job.points), [job.points]);
+  const receivedPointCount = receivedPoints.length;
+  const orderedPoints = useMemo(() => normalizeChartPoints(receivedPoints), [receivedPoints]);
   const totalPointCount = orderedPoints.length;
+  const effectiveVisiblePointRange = totalPointCount > 0 && visiblePointRange.end === 0
+    ? { start: 0, end: totalPointCount }
+    : visiblePointRange;
   const visiblePoints = useMemo(
-    () => orderedPoints.slice(0, Math.min(Math.max(visiblePointCount, 0), totalPointCount)),
-    [orderedPoints, totalPointCount, visiblePointCount],
+    () => orderedPoints.slice(effectiveVisiblePointRange.start, effectiveVisiblePointRange.end),
+    [orderedPoints, effectiveVisiblePointRange],
   );
   const renderedChartType = renderedVisualization?.chartType ?? defaultProcessingSettings.chartType;
   const renderedYAxisColumns = renderedVisualization?.yAxisColumns ?? ['Value'];
@@ -757,7 +763,7 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
       setSelectedYAxisColumns([]);
       setCategoryColumn('');
       setJob(createEmptyJobState());
-      setVisiblePointCount(0);
+      setVisiblePointRange({ start: 0, end: 0 });
       setRenderedVisualization(null);
       return;
     }
@@ -769,23 +775,42 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
     setSelectedYAxisColumns(nextYAxis ? [nextYAxis] : []);
     setCategoryColumn('');
     setJob(createEmptyJobState());
-    setVisiblePointCount(0);
+    setVisiblePointRange({ start: 0, end: 0 });
     setRenderedVisualization(null);
   }, [selectedDataset?.id]);
 
   useEffect(() => {
-    setVisiblePointCount((current) => {
+    setVisiblePointRange((current) => {
       if (totalPointCount === 0) {
-        return 0;
+        rangeTouchedRef.current = false;
+        return { start: 0, end: 0 };
       }
 
-      if (isStreaming || current === 0 || current > totalPointCount) {
-        return totalPointCount;
+      if (!rangeTouchedRef.current || current.end === 0) {
+        return { start: 0, end: totalPointCount };
       }
 
-      return current;
+      const start = Math.min(current.start, Math.max(0, totalPointCount - 1));
+      const end = Math.min(Math.max(current.end, start + 1), totalPointCount);
+      return { start, end };
     });
-  }, [isStreaming, totalPointCount]);
+  }, [totalPointCount]);
+
+  function updateVisibleRangeStart(value) {
+    rangeTouchedRef.current = true;
+    setVisiblePointRange((current) => {
+      const nextStart = Math.min(Math.max(0, value - 1), Math.max(0, current.end - 1));
+      return { ...current, start: nextStart };
+    });
+  }
+
+  function updateVisibleRangeEnd(value) {
+    rangeTouchedRef.current = true;
+    setVisiblePointRange((current) => {
+      const nextEnd = Math.max(Math.min(value, totalPointCount), current.start + 1);
+      return { ...current, end: nextEnd };
+    });
+  }
 
   useEffect(() => () => {
     streamAbortRef.current?.abort();
@@ -799,8 +824,9 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
     streamAbortRef.current?.abort();
     const abortController = new AbortController();
     streamAbortRef.current = abortController;
+    rangeTouchedRef.current = false;
     setIsStreaming(true);
-    setVisiblePointCount(0);
+    setVisiblePointRange({ start: 0, end: 0 });
     setRenderedVisualization({
       chartType,
       yAxisColumns: selectedYAxisColumns.length > 0 ? [...selectedYAxisColumns] : ['Value'],
@@ -1137,7 +1163,7 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
               </div>
             </div>
             <div className="d-flex flex-wrap justify-content-between gap-2 small text-secondary mt-2">
-              <span>{totalPointCount.toLocaleString()} points streamed</span>
+              <span>{receivedPointCount.toLocaleString()} points streamed</span>
               <span>{getJobStatusHint(job.status)}</span>
             </div>
           </div>
@@ -1178,16 +1204,28 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
                 Showing {visiblePoints.length.toLocaleString()} of {totalPointCount.toLocaleString()} chart points
               </span>
             </div>
-            <input
-              className="form-range range-dark"
-              type="range"
-              min="1"
-              max={Math.max(1, totalPointCount)}
-              value={Math.max(1, visiblePointCount || totalPointCount)}
-              onChange={(event) => setVisiblePointCount(Number(event.target.value))}
-              disabled={totalPointCount === 0}
-              aria-label="Visible streamed data range"
-            />
+            <div className="dual-range">
+              <input
+                className="form-range range-dark"
+                type="range"
+                min="1"
+                max={Math.max(1, totalPointCount)}
+                value={totalPointCount === 0 ? 1 : effectiveVisiblePointRange.start + 1}
+                onChange={(event) => updateVisibleRangeStart(Number(event.target.value))}
+                disabled={totalPointCount === 0}
+                aria-label="Visible streamed data range start"
+              />
+              <input
+                className="form-range range-dark"
+                type="range"
+                min="1"
+                max={Math.max(1, totalPointCount)}
+                value={totalPointCount === 0 ? 1 : effectiveVisiblePointRange.end}
+                onChange={(event) => updateVisibleRangeEnd(Number(event.target.value))}
+                disabled={totalPointCount === 0}
+                aria-label="Visible streamed data range end"
+              />
+            </div>
             <div className="d-flex justify-content-between small text-secondary">
               <span>{formatChartAxisValue(visiblePoints[0]?.x) ?? 'Start'}</span>
               <span>{formatChartAxisValue(visiblePoints[visiblePoints.length - 1]?.x) ?? 'End'}</span>
@@ -1351,10 +1389,6 @@ function SettingsPage({ settings, onSave }) {
       <form className="vstack gap-4" onSubmit={handleSubmit}>
         <div className="card border-0 shadow-sm">
           <div className="card-body p-4">
-            <h3 className="h6">Server-Side Binned Aggregation Rules</h3>
-            <p className="text-secondary small">
-              Control data reduction step size to prevent browser runtime crashes and optimize rendering.
-            </p>
             <label htmlFor="settingsBinSize" className="form-label fw-semibold">Records per Aggregation Bin</label>
             <select
               id="settingsBinSize"
@@ -1454,6 +1488,17 @@ function SettingsPage({ settings, onSave }) {
                   <option value="line">Line Chart</option>
                 </select>
               </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="card border-0 shadow-sm">
+          <div className="card-body p-4">
+            <h3 className="h6">Streaming Experience</h3>
+            <p className="text-secondary small">
+              Tune how streamed chart points appear while the backend job is still running.
+            </p>
+            <div className="row g-3">
               <div className="col-md-6">
                 <label className="form-label fw-semibold" htmlFor="settingsChartRedrawIntervalSeconds">Chart Redraw Interval</label>
                 <input
@@ -1600,10 +1645,7 @@ function useThrottledChartPoints(points, isStreaming, redrawIntervalSeconds) {
   const [renderedPoints, setRenderedPoints] = useState(points);
   const lastRenderAtRef = useRef(0);
   const timeoutRef = useRef(null);
-  const redrawIntervalMilliseconds = Math.max(
-    250,
-    (Number(redrawIntervalSeconds) || defaultProcessingSettings.chartRedrawIntervalSeconds) * 1000,
-  );
+  const redrawIntervalMilliseconds = getChartRedrawIntervalMilliseconds(redrawIntervalSeconds);
 
   useEffect(() => {
     if (timeoutRef.current) {
@@ -1640,6 +1682,13 @@ function useThrottledChartPoints(points, isStreaming, redrawIntervalSeconds) {
   }, [isStreaming, points, redrawIntervalMilliseconds]);
 
   return renderedPoints;
+}
+
+function getChartRedrawIntervalMilliseconds(redrawIntervalSeconds) {
+  return Math.max(
+    250,
+    (Number(redrawIntervalSeconds) || defaultProcessingSettings.chartRedrawIntervalSeconds) * 1000,
+  );
 }
 
 function inferXAxisKind(points) {
@@ -1679,6 +1728,13 @@ function parseChartDate(value) {
 }
 
 function normalizeChartPoints(points) {
+  return dedupeChartPoints(points)
+    .map((point, index) => ({ point, index }))
+    .sort((left, right) => compareChartPoints(left, right))
+    .map((entry) => entry.point);
+}
+
+function dedupeChartPoints(points) {
   const uniquePoints = new Map();
 
   points.forEach((point, index) => {
@@ -1686,7 +1742,6 @@ function normalizeChartPoints(points) {
   });
 
   return [...uniquePoints.values()]
-    .sort((left, right) => compareChartPoints(left, right))
     .map((entry) => entry.point);
 }
 
@@ -1888,6 +1943,10 @@ function formatRecordProgress(job) {
 }
 
 function getJobStatusHint(status) {
+  if (status === 'Running') {
+    return 'Receiving streamed updates';
+  }
+
   if (status === 'Completed') {
     return 'Stream completed';
   }
@@ -1900,7 +1959,7 @@ function getJobStatusHint(status) {
     return 'Run again when ready';
   }
 
-  if (status === 'Running' || status === 'Queued') {
+  if (status === 'Queued') {
     return 'Waiting for streamed updates';
   }
 

@@ -65,7 +65,7 @@ public sealed class DatasetValidatorTests
             "sample.csv",
             "text/csv",
             DatasetFileFormat.Csv,
-            new SizedReadableStream(26 * 1024 * 1024));
+            new SizedReadableStream(101 * 1024 * 1024));
 
         var exception = await Assert.ThrowsAsync<ApiException>(() =>
             validator.ValidateUploadAsync(request, CancellationToken.None));
@@ -82,7 +82,7 @@ public sealed class DatasetValidatorTests
             "text/csv",
             DatasetFileFormat.Csv,
             new NonSeekableStream(),
-            ContentLength: 26 * 1024 * 1024);
+            ContentLength: 101 * 1024 * 1024);
 
         var exception = await Assert.ThrowsAsync<ApiException>(() =>
             validator.ValidateUploadAsync(request, CancellationToken.None));

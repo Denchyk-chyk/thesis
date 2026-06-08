@@ -10,7 +10,7 @@ namespace BDFleVi.Application.Validation;
 
 public sealed class DatasetValidator : IDatasetValidator
 {
-    private const long MaxUploadSizeBytes = 25 * 1024 * 1024;
+    private const long MaxUploadSizeBytes = 100 * 1024 * 1024;
     private const int MaxFileNameLength = 255;
     private const int ContentSniffBytes = 512;
     private static readonly HashSet<string> CsvContentTypes = new(StringComparer.OrdinalIgnoreCase)

@@ -18,7 +18,7 @@ The tested flow covers user authentication, dataset upload and deletion, server-
 
 ## Test Data
 
-Two CSV datasets were used:
+The following CSV datasets were prepared:
 
 - `ManualSmoke/bdflevi-manual-smoke.csv`
   - 6 records
@@ -35,6 +35,13 @@ Two CSV datasets were used:
   - Columns: `timestamp`, `revenue`, `cost`, `orders`, `conversionRate`, `region`, `channel`, `segment`
   - Includes the same data shape as the 1,000-record test file, with a larger time range and sparse missing values.
   - Prepared for MVP boundary validation and load-oriented manual testing.
+
+- `ManualSmoke/bdflevi-1000000-parameter-test.csv`
+  - 1,000,000 records
+  - Size: approximately 72 MB
+  - Columns: `timestamp`, `revenue`, `cost`, `orders`, `conversionRate`, `region`, `channel`, `segment`
+  - Includes the same analytical shape as the smaller parameter-test datasets.
+  - Prepared for stress-oriented validation beyond the formal MVP target.
 
 ## Automated Verification
 
@@ -238,6 +245,12 @@ The following issues were discovered during manual testing and fixed immediately
 - Overview-first streaming can send chart points out of X-axis order.
   - Fixed by sorting and de-duplicating received chart points before rendering and before applying the visible data range slider.
 
+- Overview-first points could arrive too quickly for the user to see progressive refinement.
+  - Fixed by revealing received overview-first points in controlled batches on the frontend, using the configured chart redraw interval.
+
+- `Streamed Data Range` only allowed changing the ending point of the visible range.
+  - Fixed by replacing it with a two-handle range control for selecting both the visible start and end.
+
 ## Current MVP Validation Summary
 
 The tested MVP successfully demonstrates the core architectural idea of BDFleVi:
@@ -257,7 +270,7 @@ This confirms that dataset persistence and visualization processing are separate
 
 This report documents manual MVP smoke and regression testing. It does not replace full performance, load, or security testing.
 
-The 1,000-record dataset validates functional behavior and user experience. A 100,000-record dataset has been prepared for load-oriented validation of the stated MVP boundary.
+The 1,000-record dataset validates functional behavior and user experience. A 100,000-record dataset has been prepared for load-oriented validation of the stated MVP boundary. A 1,000,000-record dataset is available for stress-oriented experiments beyond the MVP target.
 
 ## Conclusion
 

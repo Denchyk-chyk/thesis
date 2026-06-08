@@ -242,7 +242,7 @@ describe('BDFleVi app', () => {
     await user.click(screen.getByRole('button', { name: 'Run Visualization' }));
 
     expect(await screen.findByText('Completed')).toBeInTheDocument();
-    expect(screen.getByText('Showing 1 of 1 chart points')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1 of 1 revealed chart points')).toBeInTheDocument();
     expect(screen.getByRole('progressbar', { name: 'Visualization progress' })).toHaveAttribute('aria-valuenow', '100');
   });
 
@@ -487,14 +487,14 @@ describe('BDFleVi app', () => {
 
     expect(chartMock.setOption).toHaveBeenCalledTimes(callsBeforeDraftChanges);
 
-    fireEvent.change(screen.getByLabelText('Visible streamed data range'), {
-      target: { value: '1' },
+    fireEvent.change(screen.getByLabelText('Visible streamed data range start'), {
+      target: { value: '2' },
     });
 
     await waitFor(() => {
       const updatedChartOptions = chartMock.setOption.mock.calls.at(-1)[0];
-      expect(updatedChartOptions.xAxis.data).toEqual(['Jun 1']);
-      expect(screen.getByText('Showing 1 of 2 chart points')).toBeInTheDocument();
+      expect(updatedChartOptions.xAxis.data).toEqual(['Jun 2']);
+      expect(screen.getByText('Showing 1 of 2 revealed chart points')).toBeInTheDocument();
     });
   });
 
@@ -583,7 +583,14 @@ describe('BDFleVi app', () => {
 
     await screen.findByText('sales.csv');
     await user.click(screen.getByRole('button', { name: 'Analyze' }));
+    fireEvent.change(screen.getByLabelText('Chart Redraw Interval'), {
+      target: { value: '0.25' },
+    });
     await user.click(screen.getByRole('button', { name: 'Run Visualization' }));
+
+    await waitFor(() => {
+      expect(chartMock.setOption.mock.calls.at(-1)[0].xAxis.data).toEqual(['Jun 1', 'Jun 3']);
+    });
 
     await waitFor(() => {
       expect(chartMock.setOption.mock.calls.at(-1)[0].xAxis.data).toEqual(['Jun 1', 'Jun 2', 'Jun 3']);
@@ -591,7 +598,7 @@ describe('BDFleVi app', () => {
 
     const chartOptions = chartMock.setOption.mock.calls.at(-1)[0];
     expect(chartOptions.series[0].data).toEqual([10, 20, 30]);
-    expect(screen.getByText('Showing 3 of 3 chart points')).toBeInTheDocument();
+    expect(screen.getByText('Showing 3 of 3 revealed chart points')).toBeInTheDocument();
   });
 
   it('uses metric color families for grouped chart series', async () => {

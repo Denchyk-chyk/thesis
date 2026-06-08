@@ -295,7 +295,7 @@ Upload constraints:
 - JSON uploads must use `application/json`, `text/json`, or an `application/*+json` content type.
 - JSON content must start with an object or array.
 - CSV content must not start with JSON object or array syntax.
-- Current MVP upload size limit is 25 MB.
+- Current MVP upload size limit is 100 MB.
 - Raw file is stored in backend file storage.
 - Parsed records are stored in MongoDB in batches.
 

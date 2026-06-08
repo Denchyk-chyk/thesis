@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using System.Text;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.RateLimiting;
@@ -30,6 +31,12 @@ using MongoDB.Driver;
 var builder = WebApplication.CreateBuilder(args);
 
 const string frontendCorsPolicy = "Frontend";
+const long maxUploadSizeBytes = 100 * 1024 * 1024;
+
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.Limits.MaxRequestBodySize = maxUploadSizeBytes;
+});
 
 builder.Services
     .AddControllers()
@@ -39,6 +46,10 @@ builder.Services
     });
 builder.Services.AddOpenApi();
 builder.Services.AddTransient<ApiExceptionHandlingMiddleware>();
+builder.Services.Configure<FormOptions>(options =>
+{
+    options.MultipartBodyLengthLimit = maxUploadSizeBytes;
+});
 
 builder.Services.Configure<MongoDbOptions>(
     builder.Configuration.GetSection(MongoDbOptions.SectionName));
