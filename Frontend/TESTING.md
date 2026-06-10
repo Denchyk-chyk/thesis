@@ -3,8 +3,21 @@
 ## Automated Tests
 
 - `npm.cmd run test` runs React component tests with mocked API and NDJSON stream responses.
-- `npm.cmd run test:e2e` runs the Playwright browser scenario with mocked backend endpoints.
+- `npm.cmd run test:e2e` runs Playwright browser scenarios with mocked backend endpoints.
+- `npm.cmd run test:e2e -- e2e/functional.spec.js` runs only the functional test set for chapter 5 verification.
 - `npm.cmd run build` verifies the production bundle.
+
+## Functional Playwright Tests
+
+Functional browser tests are stored in `e2e/functional.spec.js`.
+
+They verify the user-visible MVP workflows:
+
+1. Register, sign out, and sign in again.
+2. Upload a dataset and delete it from the Datasets page.
+3. Run a grouped visualization with preprocessing options.
+4. Save default Settings and confirm they are applied in Analytics.
+5. Show a readable visualization error when job creation fails.
 
 ## Manual Smoke Checklist
 

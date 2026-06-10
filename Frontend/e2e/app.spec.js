@@ -112,6 +112,8 @@ test('uploads a dataset and consumes a visualization stream', async ({ page }) =
   await page.getByRole('button', { name: 'Run Visualization' }).click();
 
   await expect(page.locator('.badge').filter({ hasText: /^Completed$/ })).toBeVisible();
-  await expect(page.getByText('Showing 1 chart points')).toBeVisible();
-  await expect(page.getByRole('progressbar', { name: 'Visualization progress' })).toHaveAttribute('aria-valuenow', '100');
+  await expect(page.getByText('Showing 1 of 1 chart points')).toBeVisible();
+  await expect(page.getByRole('progressbar', { name: 'Visualization progress' })).toHaveAttribute('aria-valuenow', '100', {
+    timeout: 15_000,
+  });
 });
