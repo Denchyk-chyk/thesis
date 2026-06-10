@@ -238,3 +238,5 @@ static string GetClientPartitionKey(HttpContext context)
 {
     return context.Connection.RemoteIpAddress?.ToString() ?? "unknown-client";
 }
+
+public partial class Program;

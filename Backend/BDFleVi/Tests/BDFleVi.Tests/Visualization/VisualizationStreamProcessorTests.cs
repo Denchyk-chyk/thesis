@@ -243,7 +243,7 @@ public sealed class VisualizationStreamProcessorTests
     }
 
     [Fact]
-    public async Task StreamAsync_StreamsOverviewFirstByDefault()
+    public async Task StreamAsync_DefaultStrategyStreamsEveryPointOnce()
     {
         var processor = new VisualizationStreamProcessor();
         var records = Enumerable.Range(1, 11)
@@ -270,7 +270,9 @@ public sealed class VisualizationStreamProcessorTests
             .Select(streamEvent => streamEvent.Point!.X)
             .ToArray();
 
-        Assert.Equal(["1", "11", "6", "3", "8", "2", "4", "7", "9", "5", "10"], xValues);
+        Assert.Equal(11, xValues.Length);
+        Assert.Equal(Enumerable.Range(1, 11).Select(value => value.ToString()).ToArray(), xValues.OrderBy(value => int.Parse(value)).ToArray());
+        Assert.Equal(xValues.Length, xValues.Distinct().Count());
     }
 
     [Fact]

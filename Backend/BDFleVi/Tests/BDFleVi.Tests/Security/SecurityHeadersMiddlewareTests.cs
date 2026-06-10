@@ -1,6 +1,9 @@
 using BDFleVi.Infrastructure.Security;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Hosting;
 
 namespace BDFleVi.Tests.Security;
 
@@ -13,7 +16,7 @@ public sealed class SecurityHeadersMiddlewareTests
         var responseFeature = new StartableResponseFeature();
         context.Features.Set<IHttpResponseFeature>(responseFeature);
 
-        var middleware = new SecurityHeadersMiddleware(_ => Task.CompletedTask);
+        var middleware = new SecurityHeadersMiddleware(_ => Task.CompletedTask, new TestWebHostEnvironment());
 
         await middleware.InvokeAsync(context);
         await responseFeature.StartAsync();
@@ -23,8 +26,23 @@ public sealed class SecurityHeadersMiddlewareTests
         Assert.Equal("no-referrer", context.Response.Headers["Referrer-Policy"]);
         Assert.Equal("geolocation=(), microphone=(), camera=()", context.Response.Headers["Permissions-Policy"]);
         Assert.Equal(
-            "default-src 'self'; frame-ancestors 'none'; object-src 'none'",
+            "default-src 'self'; script-src 'self'; frame-ancestors 'none'; object-src 'none'",
             context.Response.Headers.ContentSecurityPolicy);
+    }
+
+    private sealed class TestWebHostEnvironment : IWebHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = Environments.Production;
+
+        public string ApplicationName { get; set; } = "BDFleVi.Tests";
+
+        public string WebRootPath { get; set; } = string.Empty;
+
+        public IFileProvider WebRootFileProvider { get; set; } = new NullFileProvider();
+
+        public string ContentRootPath { get; set; } = string.Empty;
+
+        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
     }
 
     private sealed class StartableResponseFeature : IHttpResponseFeature
