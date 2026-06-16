@@ -8,7 +8,7 @@ export default defineConfig({
     include: ['src/**/*.test.{js,jsx}'],
     exclude: ['e2e/**', 'node_modules/**', 'dist/**'],
     globals: true,
-    pool: 'forks',
+    pool: 'threads',
     setupFiles: './src/test/setup.jsx',
   },
 });

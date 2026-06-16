@@ -139,6 +139,9 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
                 null),
             cancellationToken);
 
+        // The HTTP request should return immediately with a stream URL. Actual
+        // processing continues in the background and persists every event so the
+        // frontend can reconnect or replay a finished job later.
         _ = Task.Run(() => RunJobAsync(activeJob, request), CancellationToken.None);
 
         return new VisualizationJobCreatedDto(
@@ -225,6 +228,8 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
 
         if (IsTerminal(snapshot.Status))
         {
+            // Terminal jobs are fully persisted, so the stream endpoint simply
+            // replays stored events instead of waiting for an in-memory worker.
             await foreach (var storedEvent in jobRepository.StreamEventsAsync(jobId, 0, cancellationToken))
             {
                 yield return storedEvent.Event;
@@ -236,6 +241,8 @@ public sealed class PersistentVisualizationJobService : IVisualizationJobService
         var lastSequence = 0L;
         while (true)
         {
+            // Live streaming is implemented as persisted-event polling. This keeps
+            // the API resilient to multiple clients and preserves a replayable log.
             await foreach (var storedEvent in jobRepository.StreamEventsAsync(jobId, lastSequence, cancellationToken))
             {
                 lastSequence = storedEvent.Sequence;

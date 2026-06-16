@@ -76,6 +76,9 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
         var progressPlan = ProgressPlan.Create(options);
         yield return Progress(jobId, VisualizationJobStages.Preparing, 0, 0, sourceRecordCount);
 
+        // Some preprocessing modes need statistics before the first point can be
+        // emitted. Each required pass gets a proportional progress range so the
+        // frontend does not jump from early progress directly to 99%.
         var meanValues = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         if (options.NullHandlingMode == NullHandlingMode.FillWithMean)
         {
@@ -311,6 +314,9 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
             {
                 if (emitOverviewFirst)
                 {
+                    // Overview-first is a transport strategy. Points are buffered
+                    // briefly so the client can receive an outline before the
+                    // missing intermediate positions are filled in.
                     bufferedPoints!.Add(point);
 
                     if (progress is not null || bufferedPoints.Count <= 2)
@@ -677,6 +683,9 @@ public sealed class VisualizationStreamProcessor : IVisualizationStreamProcessor
 
         public static ProgressPlan Create(PreprocessingOptionsDto options)
         {
+            // The stream can require one, two, or three data passes depending on
+            // preprocessing choices: final streaming is always present, mean and
+            // normalization passes are added only when the selected modes need them.
             var passCount = 1;
             if (options.NullHandlingMode == NullHandlingMode.FillWithMean)
             {

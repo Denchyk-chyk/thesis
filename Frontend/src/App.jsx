@@ -25,6 +25,7 @@ const navItems = [
   { id: 'settings', label: 'Settings', icon: 'bi-gear' },
 ];
 
+// API errors are normalized early so UI code can display one predictable message shape.
 class ApiError extends Error {
   constructor(message, status) {
     super(message);
@@ -33,6 +34,8 @@ class ApiError extends Error {
   }
 }
 
+// Auth is kept in sessionStorage. The localStorage fallback migrates old sessions
+// created before the app started using browser-session scoped tokens.
 function readStoredAuthSession() {
   try {
     const stored = readStoredAuthToken();
@@ -111,6 +114,44 @@ function normalizeProcessingSettings(settings) {
     streamingStrategy: streamingStrategyOptions.includes(settings.streamingStrategy)
       ? settings.streamingStrategy
       : defaultProcessingSettings.streamingStrategy,
+  };
+}
+
+function getInitialAnalyticsSelection(dataset) {
+  if (!dataset) {
+    return {
+      xAxisColumn: '',
+      selectedYAxisColumns: [],
+      categoryColumn: '',
+    };
+  }
+
+  const firstColumn = dataset.columns?.[0]?.name ?? '';
+  const firstNumericColumn = dataset.columns?.find((column) => column.type === 'Number')?.name ?? '';
+
+  return {
+    xAxisColumn: firstColumn,
+    selectedYAxisColumns: firstNumericColumn ? [firstNumericColumn] : [],
+    categoryColumn: '',
+  };
+}
+
+function buildVisualizationRequest(dataset, options) {
+  return {
+    datasetId: dataset.id,
+    options: {
+      nullHandlingMode: options.nullHandlingMode,
+      normalizationMode: options.normalizationMode,
+      aggregationMethod: options.aggregationMethod,
+      binSize: Number(options.binSize),
+      xAxisColumn: options.xAxisColumn,
+      yAxisColumn: options.selectedYAxisColumns[0] ?? '',
+      yAxisColumns: options.selectedYAxisColumns,
+      categoryColumn: options.categoryColumn || null,
+      chartType: options.chartType,
+      streamingStrategy: options.streamingStrategy,
+      filters: [],
+    },
   };
 }
 
@@ -744,6 +785,13 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
   const renderedChartRedrawIntervalSeconds = renderedVisualization?.chartRedrawIntervalSeconds
     ?? defaultProcessingSettings.chartRedrawIntervalSeconds;
 
+  function resetVisualizationState() {
+    setJob(createEmptyJobState());
+    setDisplayProgressPercent(0);
+    setVisiblePointRange({ start: 0, end: 0 });
+    setRenderedVisualization(null);
+  }
+
   useEffect(() => {
     if (isStreaming) {
       return;
@@ -760,28 +808,25 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
 
   useEffect(() => {
     if (!selectedDataset) {
-      setXAxisColumn('');
-      setSelectedYAxisColumns([]);
-      setCategoryColumn('');
-      setJob(createEmptyJobState());
-      setDisplayProgressPercent(0);
-      setVisiblePointRange({ start: 0, end: 0 });
-      setRenderedVisualization(null);
+      const nextSelection = getInitialAnalyticsSelection(null);
+      setXAxisColumn(nextSelection.xAxisColumn);
+      setSelectedYAxisColumns(nextSelection.selectedYAxisColumns);
+      setCategoryColumn(nextSelection.categoryColumn);
+      resetVisualizationState();
       return;
     }
 
-    const nextXAxis = selectedDataset.columns?.[0]?.name ?? '';
-    const nextYAxis = selectedDataset.columns?.find((column) => column.type === 'Number')?.name ?? '';
+    const nextSelection = getInitialAnalyticsSelection(selectedDataset);
 
-    setXAxisColumn(nextXAxis);
-    setSelectedYAxisColumns(nextYAxis ? [nextYAxis] : []);
-    setCategoryColumn('');
-    setJob(createEmptyJobState());
-    setDisplayProgressPercent(0);
-    setVisiblePointRange({ start: 0, end: 0 });
-    setRenderedVisualization(null);
+    setXAxisColumn(nextSelection.xAxisColumn);
+    setSelectedYAxisColumns(nextSelection.selectedYAxisColumns);
+    setCategoryColumn(nextSelection.categoryColumn);
+    resetVisualizationState();
   }, [selectedDataset?.id]);
 
+  // The backend reports real job progress in chunks. The UI eases the displayed
+  // value one percent at a time so the progress bar feels continuous without
+  // lying about the final 100% completion event.
   useEffect(() => {
     const targetProgress = Math.max(0, Math.min(100, Number(job.progressPercent) || 0));
     if (displayProgressPercent >= targetProgress) {
@@ -867,22 +912,17 @@ function AnalyticsPage({ token, selectedDataset, processingSettings, onSessionEx
         token,
         onUnauthorized: onSessionExpired,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          datasetId: selectedDataset.id,
-          options: {
-            nullHandlingMode,
-            normalizationMode,
-            aggregationMethod,
-            binSize: Number(binSize),
-            xAxisColumn,
-            yAxisColumn: selectedYAxisColumns[0] ?? '',
-            yAxisColumns: selectedYAxisColumns,
-            categoryColumn: categoryColumn || null,
-            chartType,
-            streamingStrategy,
-            filters: [],
-          },
-        }),
+        body: JSON.stringify(buildVisualizationRequest(selectedDataset, {
+          nullHandlingMode,
+          normalizationMode,
+          aggregationMethod,
+          binSize,
+          xAxisColumn,
+          selectedYAxisColumns,
+          categoryColumn,
+          chartType,
+          streamingStrategy,
+        })),
       });
 
       setJob((current) => ({
@@ -1312,6 +1352,8 @@ function DatasetChart({ chartType, points, yAxisColumns, isStreaming, redrawInte
     let chart;
     let isDisposed = false;
 
+    // ECharts is loaded only when a chart is actually rendered. This keeps the
+    // initial Datasets/Auth experience lighter and creates a separate Vite chunk.
     import('./charts/echartsRuntime.js').then(({ initChart }) => {
       if (isDisposed || !chartRef.current) {
         return;
@@ -1674,6 +1716,9 @@ function useThrottledChartPoints(points, isStreaming, redrawIntervalSeconds) {
   const timeoutRef = useRef(null);
   const redrawIntervalMilliseconds = getChartRedrawIntervalMilliseconds(redrawIntervalSeconds);
 
+  // Streaming can deliver many point events quickly. Rendering every event makes
+  // the chart look unstable, so only the ECharts input is throttled; the raw point
+  // buffer and progress state still update as events arrive.
   useEffect(() => {
     if (timeoutRef.current) {
       window.clearTimeout(timeoutRef.current);
@@ -1755,6 +1800,9 @@ function parseChartDate(value) {
 }
 
 function normalizeChartPoints(points) {
+  // Overview-first streaming sends coarse points before filling the gaps. The
+  // chart itself is sorted by X so the user sees a stable analytical view rather
+  // than the transport order used by the backend.
   return dedupeChartPoints(points)
     .map((point, index) => ({ point, index }))
     .sort((left, right) => compareChartPoints(left, right))
@@ -1764,6 +1812,8 @@ function normalizeChartPoints(points) {
 function dedupeChartPoints(points) {
   const uniquePoints = new Map();
 
+  // Replayed streams and overview-first refinement may repeat equivalent points.
+  // The last occurrence wins so updated backend values replace older ones.
   points.forEach((point, index) => {
     uniquePoints.set(getChartPointIdentity(point), { point, index });
   });
@@ -2064,6 +2114,9 @@ async function readVisualizationStream(streamUrl, token, signal, onEvent, onUnau
   const decoder = new TextDecoder();
   let buffer = '';
 
+  // The endpoint returns newline-delimited JSON. Chunks do not necessarily align
+  // with line boundaries, so incomplete JSON is kept in `buffer` until the next
+  // network chunk arrives.
   while (true) {
     const { done, value } = await reader.read();
     if (done) {

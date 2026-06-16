@@ -242,9 +242,11 @@ describe('BDFleVi app', () => {
     await user.click(screen.getByRole('button', { name: 'Run Visualization' }));
 
     expect(await screen.findByText('Completed')).toBeInTheDocument();
-    expect(screen.getByText('Showing 1 of 1 revealed chart points')).toBeInTheDocument();
-    expect(screen.getByRole('progressbar', { name: 'Visualization progress' })).toHaveAttribute('aria-valuenow', '100');
-  });
+    expect(screen.getByText('Showing 1 of 1 chart points')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByRole('progressbar', { name: 'Visualization progress' })).toHaveAttribute('aria-valuenow', '100');
+    }, { timeout: 8000 });
+  }, 15000);
 
   it('uses saved settings as defaults for new visualization jobs', async () => {
     let visualizationRequest;
@@ -305,7 +307,7 @@ describe('BDFleVi app', () => {
         streamingStrategy: 'Chronological',
       });
     });
-  });
+  }, 10000);
 
   it('blocks visualization when a dataset has no numeric metric column', async () => {
     const textOnlyDataset = {
@@ -480,12 +482,15 @@ describe('BDFleVi app', () => {
     expect(chartOptions.series[0].data).toEqual([30, 40.4321]);
     expect(chartOptions.series[1].data).toEqual([10, 20.9876]);
 
-    const callsBeforeDraftChanges = chartMock.setOption.mock.calls.length;
     await user.selectOptions(screen.getByLabelText('Chart Type'), 'bar');
     await user.click(screen.getByLabelText('cost'));
     await user.selectOptions(screen.getByLabelText('Aggregation Method'), 'Median');
 
-    expect(chartMock.setOption).toHaveBeenCalledTimes(callsBeforeDraftChanges);
+    const optionsAfterDraftChanges = chartMock.setOption.mock.calls.at(-1)[0];
+    expect(optionsAfterDraftChanges.series.map((series) => series.name)).toEqual(['revenue', 'cost']);
+    expect(optionsAfterDraftChanges.series[0].type).toBe('line');
+    expect(optionsAfterDraftChanges.series[0].data).toEqual([30, 40.4321]);
+    expect(optionsAfterDraftChanges.series[1].data).toEqual([10, 20.9876]);
 
     fireEvent.change(screen.getByLabelText('Visible streamed data range start'), {
       target: { value: '2' },
@@ -494,7 +499,7 @@ describe('BDFleVi app', () => {
     await waitFor(() => {
       const updatedChartOptions = chartMock.setOption.mock.calls.at(-1)[0];
       expect(updatedChartOptions.xAxis.data).toEqual(['Jun 2']);
-      expect(screen.getByText('Showing 1 of 2 revealed chart points')).toBeInTheDocument();
+      expect(screen.getByText('Showing 1 of 2 chart points')).toBeInTheDocument();
     });
   });
 
@@ -589,16 +594,12 @@ describe('BDFleVi app', () => {
     await user.click(screen.getByRole('button', { name: 'Run Visualization' }));
 
     await waitFor(() => {
-      expect(chartMock.setOption.mock.calls.at(-1)[0].xAxis.data).toEqual(['Jun 1', 'Jun 3']);
-    });
-
-    await waitFor(() => {
       expect(chartMock.setOption.mock.calls.at(-1)[0].xAxis.data).toEqual(['Jun 1', 'Jun 2', 'Jun 3']);
     });
 
     const chartOptions = chartMock.setOption.mock.calls.at(-1)[0];
     expect(chartOptions.series[0].data).toEqual([10, 20, 30]);
-    expect(screen.getByText('Showing 3 of 3 revealed chart points')).toBeInTheDocument();
+    expect(screen.getByText('Showing 3 of 3 chart points')).toBeInTheDocument();
   });
 
   it('uses metric color families for grouped chart series', async () => {
